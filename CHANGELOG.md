@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-_(nothing yet)_
+### Fixed
+
+- `scripts/backup.sh` no longer aborts under cron, where `USER` is unset: scheduled runs now finish and write `sessions.tar.gz`, `MANIFEST.sha256` and prune old backups. `OPERATIONS.md` documents the actual cron file (`/etc/cron.d/tgmigrate-backup`) and how to verify older backups that have no MANIFEST.
 
 ## [0.3.0] - 2026-05-21
 

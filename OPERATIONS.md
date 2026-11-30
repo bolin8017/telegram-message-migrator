@@ -120,17 +120,25 @@ BACKUP_DIR=/var/backups/tgmigrate bash scripts/backup.sh
 ls -la /var/backups/tgmigrate/
 ```
 
-### Scheduled backup (recommended)
+### Scheduled backup
 
-Add to root crontab on the VM:
+The VM runs the backup from a system cron file,
+`/etc/cron.d/tgmigrate-backup` (not root's personal crontab, so
+`sudo crontab -l` shows nothing). The file holds one line; the sixth field
+is the user it runs as:
 
 ```cron
-0 3 * * 0 cd /home/bolin8017/telegram-message-migrator && \
-  BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 \
-  bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
+0 3 * * 0 root cd /home/bolin8017/telegram-message-migrator && BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
 ```
 
-This runs Sunday 03:00 UTC, retains backups for 28 days.
+This runs Sunday 03:00 UTC and deletes backup directories older than 28
+days. To check that it works, every run should end in a `done` line:
+
+```bash
+cat /etc/cron.d/tgmigrate-backup
+tail -n 20 /var/log/tgmigrate-backup.log      # expect "[backup] done: ..."
+ls -la /var/backups/tgmigrate/
+```
 
 ### Restore
 
@@ -139,7 +147,7 @@ This runs Sunday 03:00 UTC, retains backups for 28 days.
 cd ~/telegram-message-migrator
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml stop app
 
-# Verify the backup integrity
+# Verify the backup integrity (see the note below if there is no MANIFEST)
 cd /var/backups/tgmigrate/tgmigrate-20260521-030000
 sha256sum -c MANIFEST.sha256
 
@@ -156,6 +164,17 @@ sudo docker run --rm -v telegram-message-migrator_app_data:/data \
 # Start back up
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 curl -sf https://tgmigrate.com/health
+```
+
+Scheduled backups made before the `backup.sh` fix for cron's missing
+`USER` (every scheduled run from 2026-05-24 until that fix reached the VM)
+contain only `data.db`: the script aborted before writing
+`sessions.tar.gz` and `MANIFEST.sha256`. For those, `sha256sum -c` cannot
+verify anything; check the database instead, and skip the sessions step:
+
+```bash
+python3 -c "import sqlite3; print(sqlite3.connect('file:data.db?mode=ro', uri=True).execute('PRAGMA integrity_check').fetchone())"
+# expect ('ok',)
 ```
 
 Volume name `telegram-message-migrator_app_data` is the compose-generated name

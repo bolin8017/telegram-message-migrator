@@ -15,15 +15,19 @@
 #   BACKUP_DIR=/var/backups/tgmigrate bash scripts/backup.sh
 #   RETENTION_DAYS=14 bash scripts/backup.sh        # prune > N days old
 #
-# Cron example (root crontab on VM, weekly Sunday 03:00):
-#   0 3 * * 0 cd /home/bolin8017/telegram-message-migrator && \
-#     BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 \
-#     bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
+# Cron entry on the VM, /etc/cron.d/tgmigrate-backup (weekly Sunday 03:00):
+#   0 3 * * 0 root cd /home/bolin8017/telegram-message-migrator && BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BACKUP_DIR="${BACKUP_DIR:-$REPO_ROOT/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-0}"  # 0 = no pruning
+
+# Who should own the backup files: the person who ran the script. Under
+# `sudo bash backup.sh` that is SUDO_USER; under cron (root) or a plain
+# run it is the current user. Ask id(1) rather than reading $USER, which
+# cron does not set and `set -u` would abort on.
+OWNER="${SUDO_USER:-$(id -un)}"
 
 TIMESTAMP="$(date -u +%Y%m%d-%H%M%S)"
 DEST="$BACKUP_DIR/tgmigrate-$TIMESTAMP"
@@ -43,7 +47,6 @@ if sudo docker ps --format '{{.Names}}' | grep -q "^$APP_CONTAINER$"; then
     # Copy the snapshot out of the volume via docker cp
     sudo docker cp "$APP_CONTAINER:/data/.backup-${TIMESTAMP}.db" "$DEST/data.db"
     sudo docker exec "$APP_CONTAINER" rm -f "/data/.backup-${TIMESTAMP}.db"
-    sudo chown "$USER:$USER" "$DEST/data.db" 2>/dev/null || true
 else
     echo "[backup] WARN: container $APP_CONTAINER not running; copying data.db directly (may not be crash-consistent)"
     DB_PATH="${DB_PATH:-$REPO_ROOT/data.db}"
@@ -61,7 +64,6 @@ if sudo docker ps --format '{{.Names}}' | grep -q "^$APP_CONTAINER$"; then
         && sudo docker cp "$APP_CONTAINER:/data/.sessions-${TIMESTAMP}.tar.gz" "$DEST/sessions.tar.gz" \
         && sudo docker exec "$APP_CONTAINER" rm -f "/data/.sessions-${TIMESTAMP}.tar.gz" \
         || echo "[backup] WARN: sessions tar failed (directory may be empty)"
-    sudo chown "$USER:$USER" "$DEST/sessions.tar.gz" 2>/dev/null || true
 else
     SESS_DIR="${SESSION_DIR:-$REPO_ROOT/sessions}"
     if [ -d "$SESS_DIR" ]; then
@@ -75,6 +77,10 @@ fi
     sha256sum * > MANIFEST.sha256 2>/dev/null || true
     ls -la
 ) | tail -10
+
+# docker cp runs under sudo, so the copied files belong to root; hand the
+# whole snapshot to the invoking user so they can read it without sudo.
+sudo chown -R "$OWNER:$(id -gn "$OWNER")" "$DEST"
 
 # 4. Retention pruning.
 if [ "$RETENTION_DAYS" -gt 0 ]; then

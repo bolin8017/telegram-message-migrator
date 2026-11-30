@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-_(nothing yet)_
+### Fixed
+
+- Rolling back now works: `docker-compose.yml` takes the image tag from `APP_TAG` (default `latest`), and `OPERATIONS.md` pins a `sha-<commit>` tag in `.env` instead of retagging `:latest` locally, which `pull_policy: always` silently undid on the next `up -d`.
 
 ## [0.3.0] - 2026-05-21
 

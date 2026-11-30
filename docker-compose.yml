@@ -1,6 +1,7 @@
 services:
   app:
-    image: ghcr.io/bolin8017/telegram-message-migrator:latest
+    # APP_TAG pins a specific image (e.g. sha-<commit>) for rollbacks; see OPERATIONS.md.
+    image: ghcr.io/bolin8017/telegram-message-migrator:${APP_TAG:-latest}
     pull_policy: always
     build: .
     ports:

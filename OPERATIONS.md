@@ -43,6 +43,9 @@ sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 explicit `pull` is faster to reason about. The `up -d` recreates only the
 containers whose image changed.
 
+If `.env` sets `APP_TAG` (left over from a rollback), the stack stays on that
+tag and these steps do not move it to `:latest`; delete the line first.
+
 ### Verifying after deploy
 
 ```bash
@@ -53,15 +56,29 @@ sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail
 
 ### Rolling back
 
-The previous image is normally still in the local docker cache. If GHCR has a
-`:sha-<commit>` tag for a known-good prior commit:
+CI also tags every `main` build as `:sha-<short-commit>`. Roll back by pinning
+that tag with `APP_TAG` in `.env`; the compose file uses
+`${APP_TAG:-latest}`:
 
 ```bash
-sudo docker pull ghcr.io/bolin8017/telegram-message-migrator:sha-<commit>
-sudo docker tag ghcr.io/bolin8017/telegram-message-migrator:sha-<commit> \
-                ghcr.io/bolin8017/telegram-message-migrator:latest
+cd ~/telegram-message-migrator
+printf '\nAPP_TAG=sha-<commit>\n' >> .env   # e.g. sha-68260f9
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml ps   # IMAGE shows :sha-<commit>
 ```
+
+The pin persists across later `up -d`, restarts and recreates. To return to
+the current release, delete the `APP_TAG` line from `.env` and run `up -d`
+again.
+
+Do not roll back by retagging an old image as `:latest` locally. With
+`pull_policy: always`, the next `up -d` pulls `:latest` from GHCR again and
+replaces the retagged image, so the container stays on (or silently returns
+to) the new version.
+
+This needs a `docker-compose.yml` that has `${APP_TAG:-latest}`. Check with
+`grep APP_TAG docker-compose.yml` on the VM, and `git pull --ff-only` first
+if it is missing.
 
 For schema-affecting changes, restore the DB from a backup before rolling
 forward again.

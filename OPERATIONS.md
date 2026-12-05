@@ -97,7 +97,7 @@ What happens if you skip the restore depends on the image you roll back to:
 
 | Rolling back to | On a database with a newer schema |
 |---|---|
-| 0.3.1 or later | refuses to start: `SchemaVersionError: Database schema version N is newer than this build supports` |
+| 0.4.0 or later | refuses to start: `SchemaVersionError: Database schema version N is newer than this build supports` |
 | 0.3.0 or earlier | starts without complaint (it has no version check) and then misbehaves; measured against a version-4 database, its calendar cache write fails with `OperationalError` while transfers still record |
 
 Columns: the image version you pin with `APP_TAG`; what that image does when

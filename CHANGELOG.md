@@ -6,12 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+A correctness, security and durability release. It follows a full review of the code (`docs/reviews/2026-12-05-comprehensive-review.md`). The findings of that review, and the security findings reported alongside it, are addressed here, with one exception: a lock file for Python dependencies and the open dependency updates (ops-5) follow in the next release.
+
+Upgrade notes:
+
+- **Security:** read the "Security" section if your copy is reachable by other people or runs in multi-user mode.
+- **Docker self-hosters:** the app is no longer reachable from other machines by default. See "Breaking for LAN setups" under "Changed".
+- **Database:** the schema is upgraded automatically at startup (to version 5). Take a backup first: going back to 0.3.0 needs it. The 0.3.0 image does not notice the newer schema; it starts, and then fails when it writes the calendar cache. From 0.3.1 on, an image that is older than the database refuses to start (see `OPERATIONS.md`, "Rolling back").
+- **Production deploys:** run the `caddy reload` step now listed in `OPERATIONS.md`, or use `scripts/deploy.sh`.
+- **Multi-user instances:** server-side `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` are no longer used; each user logs in with the credentials they enter.
+- **Hosted (multi-user) instances** now keep a record of each transfer: job settings and message ids, no message content. See the first entry under "Changed" and the README's Security section.
+- **Jobs and restarts:** a job that a restart cuts short is no longer marked cancelled; the dashboard offers to continue it.
+- **Frontend toolchain:** Node.js 26, React 19, Tailwind CSS 4 and daisyUI 5. Self-hosters who build the image themselves need nothing new; the interface looks slightly different.
+
 ### Added
 
 - A transfer that a server restart cut short can be continued. At startup every unfinished job is marked interrupted; the dashboard then shows "A transfer was interrupted by a server restart" with how far it got, and Continue starts it again with the same settings, sending only what is left. Discard removes the offer. Nothing starts again by itself. Continuing is refused if the Telegram accounts logged in are not the ones the job ran with, and a job can be continued once. Works on hosted and single-user instances; single-user instances used to mark such jobs cancelled.
 - The transfer progress view now shows what the server already reports: that the source chat is being read before the first message is sent (instead of "0 / 0"), how messages are actually being transferred (forwarding, forwarding through a relay group, or copying, which can differ from what was requested), the download and upload progress of the file in hand, and a list of the messages that were skipped or failed with the reason for each. The list stays on the result screen.
 
 - The confirmation dialog says how long a transfer will take: the sending time at the current rate limits, or, past the daily cap, the number of days, with the conditions under which a job that long stops (a server restart; on a hosted instance, a session not used for `SESSION_EXPIRY_DAYS`). The figure comes from the limiter's settings and is checked against the limiter itself in the tests: about 4.5 s per forwarded message, 4.95 s per copied text message.
+- Login form: "Resend code", "Use a different number" and (2FA step) "Start over" buttons, and a link back to the API credentials step in the multi-user wizard. Before, the only way to correct a mistyped phone number or get another code was to reload the page.
+- The database now carries a schema version (`PRAGMA user_version`) and is upgraded by ordered migrations at startup, each in one transaction. Both operating modes share one schema. A database written by a newer build is refused with a clear error instead of being opened against a schema the running build does not know; `OPERATIONS.md` describes what that means for rollbacks.
 
 ### Changed
 
@@ -31,38 +48,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The frontend is built with Node.js 26 (the current LTS line) in the Docker image and in CI, up from 22. `package-lock.json` is written by the same npm major (11) that developers on Node 26 use; the npm 10 in the Node 22 image could no longer update the lock file at all (`Cannot read properties of null (reading 'edgesOut')`).
 - CI: `actions/checkout` 4 → 7, `actions/setup-python` 5 → 7, `docker/setup-buildx-action` 3 → 4, `docker/setup-qemu-action` 3 → 4, `github/codeql-action` 3 → 4.
 - Python dependencies are now pinned, with hashes, in `uv.lock`. The Docker image and both CI test jobs install exactly those versions and fail if the lock file no longer matches `pyproject.toml`; before, every image build resolved the newest versions allowed by the ranges in `pyproject.toml`. `pip-audit` now audits the lock file. Dependabot keeps `uv.lock` up to date (the `uv` ecosystem replaces `pip` in its configuration). Run `make lock` after changing a dependency.
-
-### Fixed
-
-- A FloodWait is now shown while it lasts. The progress view has a countdown for it ("Rate limited by Telegram. Please wait 1:35"), but it only read the flag from progress events, and none is sent during the wait; the server's `rate_limited` event was ignored, so the job just looked stuck. The view also follows a pause or resume made in another tab. A test now requires the view to handle exactly the events the server forwards.
-- The duration shown before a transfer starts no longer promises more than one job does. On a hosted instance a job stops at `MAX_MESSAGES_PER_JOB` (50,000), so for a larger chat the dialog now says so and estimates those messages only, instead of the whole chat. Where the message count is itself a lower bound ("may be higher"), the time is given as "at least".
-- On a hosted instance a job that is only waiting no longer keeps one of the `MAX_CONCURRENT_JOBS` slots: a paused job, a job auto-paused after repeated FloodWaits, and a job waiting at its daily cap (up to a day) give their slot back and queue for one again to continue. Before, ten such jobs would have kept every other user's job in the queue.
-- File download and upload progress now reaches the progress view. The engine broadcast it and the view listened for it, but the progress stream did not forward that event type. Tests now compare the engine's events, the stream's list and the view's subscriptions.
-- The daily message cap no longer starts from zero after a server restart (or, on a hosted instance, after an idle session was unloaded). The count was kept in memory only. When a job starts, the messages its owner's jobs transferred in the last 24 hours now count against the cap, and the 24-hour window is taken to have begun with the first of them. One hosted user's messages do not count against another's.
-
-### Security
-
-- `react-router` 6.30 → 7.18.7. Every 6.x release is affected by published advisories, among them a denial of service through crafted paths (GHSA-x8j4-g9rr-8j87) and open redirects; the fixes exist only in 7.18.3 and later. The app imports from `react-router` now; `react-router-dom` is no longer a dependency.
-
-## [0.3.1] - 2026-12-05
-
-A correctness and security release. It follows a full review of the code (`docs/reviews/2026-12-05-comprehensive-review.md`). The findings of that review, and the security findings reported alongside it, are addressed here, with one exception: a lock file for Python dependencies and the open dependency updates (ops-5) follow in the next release.
-
-Upgrade notes:
-
-- **Security:** read the "Security" section if your copy is reachable by other people or runs in multi-user mode.
-- **Docker self-hosters:** the app is no longer reachable from other machines by default. See the first entry under "Changed".
-- **Database:** the schema is upgraded automatically at startup (to version 4). Take a backup first: going back to 0.3.0 needs it. The 0.3.0 image does not notice the newer schema; it starts, and then fails when it writes the calendar cache. From 0.3.1 on, an image that is older than the database refuses to start (see `OPERATIONS.md`, "Rolling back").
-- **Production deploys:** run the `caddy reload` step now listed in `OPERATIONS.md`, or use `scripts/deploy.sh`.
-- **Multi-user instances:** server-side `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` are no longer used; each user logs in with the credentials they enter.
-
-### Added
-
-- Login form: "Resend code", "Use a different number" and (2FA step) "Start over" buttons, and a link back to the API credentials step in the multi-user wizard. Before, the only way to correct a mistyped phone number or get another code was to reload the page.
-- The database now carries a schema version (`PRAGMA user_version`) and is upgraded by ordered migrations at startup, each in one transaction. Both operating modes share one schema. A database written by a newer build is refused with a clear error instead of being opened against a schema the running build does not know; `OPERATIONS.md` describes what that means for rollbacks.
-
-### Changed
-
 - **Breaking for LAN setups:** `docker-compose.yml` now publishes the app on `127.0.0.1` instead of every interface. Single-user mode has no authentication, so the old default exposed both logged-in Telegram accounts to anyone who could reach the port. If you open the UI from another machine, use an SSH tunnel or set `BIND_ADDR=0.0.0.0` in `.env` (new, documented in `.env.example` and the README). The production overlay is unaffected.
 - The frontend is now linted. `npm run lint` called ESLint, which was neither installed nor configured, so the command had never run. ESLint is set up with the typescript-eslint and React hooks rule sets, runs in CI with warnings treated as errors, and the seven problems it found are fixed (refs written during render in the SSE hook and the FloodWait timer, a state reset inside an effect in the chat picker).
 - CI and the Docker image install frontend dependencies with `npm ci`, so they use exactly the versions in `package-lock.json`. CI also runs the backend tests on Python 3.11, the oldest version `pyproject.toml` declares, next to 3.12.
@@ -75,6 +60,11 @@ Upgrade notes:
 
 ### Fixed
 
+- A FloodWait is now shown while it lasts. The progress view has a countdown for it ("Rate limited by Telegram. Please wait 1:35"), but it only read the flag from progress events, and none is sent during the wait; the server's `rate_limited` event was ignored, so the job just looked stuck. The view also follows a pause or resume made in another tab. A test now requires the view to handle exactly the events the server forwards.
+- The duration shown before a transfer starts no longer promises more than one job does. On a hosted instance a job stops at `MAX_MESSAGES_PER_JOB` (50,000), so for a larger chat the dialog now says so and estimates those messages only, instead of the whole chat. Where the message count is itself a lower bound ("may be higher"), the time is given as "at least".
+- On a hosted instance a job that is only waiting no longer keeps one of the `MAX_CONCURRENT_JOBS` slots: a paused job, a job auto-paused after repeated FloodWaits, and a job waiting at its daily cap (up to a day) give their slot back and queue for one again to continue. Before, ten such jobs would have kept every other user's job in the queue.
+- File download and upload progress now reaches the progress view. The engine broadcast it and the view listened for it, but the progress stream did not forward that event type. Tests now compare the engine's events, the stream's list and the view's subscriptions.
+- The daily message cap no longer starts from zero after a server restart (or, on a hosted instance, after an idle session was unloaded). The count was kept in memory only. When a job starts, the messages its owner's jobs transferred in the last 24 hours now count against the cap, and the 24-hour window is taken to have begun with the first of them. One hosted user's messages do not count against another's.
 - "Already transferred" is now decided per route: the source Telegram account and chat, and the destination account and target (Saved Messages or a specific chat). Before, a transfer to Saved Messages skipped every message that had ever been transferred from that chat to anywhere, and a chat with the same id read from a different account counted as the same source. Transfers recorded by earlier versions are attributed to the accounts logged in when the first job runs after the upgrade (schema migration 4).
 - Dates in the transfer form are now days in the user's own time zone. The date range was sent as UTC days and the calendar marked "days with messages" by UTC date, so for a user at UTC+8 picking 1 December meant 08:00 on the 1st to 07:59 on the 2nd, and a day whose only messages were sent before 08:00 could not be picked at all. The browser's time zone is used for the range, the calendar, and the first and last day of the chat; the calendar cache is keyed by time zone (schema migration 3 rebuilds it).
 - Documentation now matches behaviour: the README no longer calls single-user mode "the default" (an unset `SINGLE_USER_MODE` means multi-user mode, which refuses to start without `SERVER_SECRET`); `CLAUDE.md` states the 2 GB copy limit and no longer lists the removed new-account rule; the runbook and `backup.sh` no longer carry a home-directory path.
@@ -110,6 +100,7 @@ Upgrade notes:
 
 ### Security
 
+- `react-router` 6.30 → 7.18.7. Every 6.x release is affected by published advisories, among them a denial of service through crafted paths (GHSA-x8j4-g9rr-8j87) and open redirects; the fixes exist only in 7.18.3 and later. The app imports from `react-router` now; `react-router-dom` is no longer a dependency.
 Upgrade if you run a self-hosted copy that other people can reach, or a multi-user instance.
 
 - Self-hosted Docker setups published the app on every network interface, and single-user mode has no login of its own. The app is now published on `127.0.0.1` unless `BIND_ADDR` says otherwise (see "Changed").

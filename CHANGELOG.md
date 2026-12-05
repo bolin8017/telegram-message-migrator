@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The Docker image runs on Python 3.15 (was 3.12). CI's main backend job follows the image; the second job stays on 3.11, the oldest supported version. `pyproject.toml` lists 3.13 to 3.15 as supported.
 - Frontend test tooling: Vitest 4 → 5, jsdom 29 → 31, `@testing-library/jest-dom` 6 → 8. No test needed changing.
 - Vite 5.4 → 8.4 with `@vitejs/plugin-react` 4 → 6. Vite 8 bundles with Rolldown instead of esbuild and Rollup; on this code the production JavaScript is 3.6% smaller (478 kB against 496 kB, 141.5 kB against 147.0 kB gzipped) and builds in about half the time. `vite.config.ts` uses `import.meta.dirname` instead of `__dirname`, as Vite's native config loader requires.
 - `zustand` 4.5 → 5.1. The stores use the curried `create<T>()(...)` form and every component selects a single field, which is the usage version 5 keeps unchanged.

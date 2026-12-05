@@ -11,7 +11,7 @@ RUN npm run build
 # Vite outputs to ../app/static/dist → /build/app/static/dist
 
 # Stage 2: Install Python dependencies
-FROM python:3.12-slim AS python-builder
+FROM python:3.15-slim AS python-builder
 
 # uv is only used here, to turn uv.lock into a hash-pinned requirements file.
 # The tag is pinned so that Dependabot's docker updates can propose new ones.
@@ -30,7 +30,7 @@ COPY app/ app/
 RUN pip install --no-cache-dir --prefix=/install --no-deps .
 
 # Stage 3: Production runtime
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 RUN groupadd --system app && useradd --system --gid app --create-home app
 

@@ -38,7 +38,13 @@ cd ~/telegram-message-migrator
 git pull --ff-only origin main      # if any compose / Caddyfile changed
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile
 ```
+
+The last line matters whenever `caddy/Caddyfile` changed: `up -d` does not
+restart a running Caddy for a config-file change, so without the reload the
+new app image runs behind the old proxy config. (`scripts/deploy.sh` runs the
+same three steps.)
 
 `pull_policy: always` in `docker-compose.yml` would also fetch on `up -d`, but
 explicit `pull` is faster to reason about. The `up -d` recreates only the

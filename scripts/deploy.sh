@@ -24,6 +24,11 @@ echo "=== Pulling latest image and starting containers ==="
 docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 
+# `up -d` leaves a running Caddy alone when only the Caddyfile changed, so
+# load the current file explicitly (graceful, no dropped connections).
+echo "=== Reloading Caddy config ==="
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile
+
 echo "=== Waiting for health check ==="
 sleep 5
 

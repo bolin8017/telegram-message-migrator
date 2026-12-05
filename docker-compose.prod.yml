@@ -30,7 +30,10 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Mount the directory, not the file: `git pull` replaces the Caddyfile
+      # with a new inode, and a single-file bind mount would keep serving the
+      # old one even after `caddy reload`.
+      - ./caddy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

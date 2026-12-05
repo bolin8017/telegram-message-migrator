@@ -179,3 +179,249 @@ async def test_a_second_job_to_the_same_target_skips_what_was_already_transferre
     assert persisted.accounts.forwarded_ids == [1, 2]
     assert rerun.accounts.forwarded_ids == [3]
     assert rerun.engine.progress.skipped_count == 2
+
+
+# ── Cancel takes effect promptly ──────────────────────────────────────
+
+
+async def _wait_until(condition, timeout: float = 2.0) -> None:
+    import asyncio
+
+    async def poll():
+        while not condition():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(poll(), timeout)
+
+
+async def _start(accounts: FakeAccounts, engine=None, **config):
+    """Start a job without waiting for it; returns (engine, recorded events)."""
+    from app.models import TransferJobCreate
+
+    from .engine_harness import SOURCE_CHAT_ID
+
+    engine = engine or start_engine(accounts)
+    events: list[dict] = []
+    original = engine._broadcast_sync
+
+    def record(event_type: str, data: dict) -> None:
+        events.append({"type": event_type, "data": dict(data)})
+        original(event_type, data)
+
+    engine._broadcast_sync = record
+    config.setdefault("source_chat_id", SOURCE_CHAT_ID)
+    config.setdefault("mode", "forward")
+    await engine.start(TransferJobCreate(**config))
+    return engine, events
+
+
+async def _assert_ends_cancelled(engine, events) -> None:
+    import asyncio
+
+    await asyncio.wait_for(engine._task, timeout=1.0)
+    assert engine.status.value == "cancelled"
+    assert engine.is_running is False
+    assert [e["type"] for e in events if e["type"].startswith("job_")] == ["job_cancelled"]
+
+
+async def test_cancel_during_a_cooldown_ends_the_job_at_once(monkeypatch):
+    import asyncio
+
+    async def long_cooldown(self):
+        self._batch_counter += 1
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(RateLimiter, "batch_cooldown", long_cooldown)
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    engine, events = await _start(accounts)
+    await _wait_until(lambda: accounts.forwarded_ids == [1])
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+    assert accounts.forwarded_ids == [1]
+
+
+async def test_a_new_job_can_start_right_after_cancel(monkeypatch):
+    import asyncio
+
+    async def long_cooldown(self):
+        self._batch_counter += 1
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(RateLimiter, "batch_cooldown", long_cooldown)
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    engine, _events = await _start(accounts)
+    await _wait_until(lambda: accounts.forwarded_ids == [1])
+    engine.cancel()
+    await asyncio.wait_for(engine._task, timeout=1.0)
+
+    second, _ = await _start(accounts, engine=engine)
+
+    assert second.is_running is True
+    second.cancel()
+    await asyncio.wait_for(second._task, timeout=1.0)
+
+
+async def test_cancel_during_a_flood_wait_ends_the_job_at_once():
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    accounts.dest.forward_messages.side_effect = errors.FloodWaitError(request=None, capture=600)
+    engine, events = await _start(accounts)
+    await _wait_until(lambda: any(e["type"] == "rate_limited" for e in events))
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+    assert engine.progress.failed_count == 0
+
+
+async def test_cancel_while_collecting_messages_ends_the_job_at_once():
+    import asyncio
+
+    accounts = FakeAccounts([message(1, "a")])
+    collecting = asyncio.Event()
+
+    async def slow_iter(chat, **kwargs):
+        collecting.set()
+        await asyncio.sleep(30)
+        yield message(1, "a")
+
+    accounts.source.iter_messages = slow_iter
+    engine, events = await _start(accounts)
+    await asyncio.wait_for(collecting.wait(), timeout=1.0)
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+
+
+async def test_cancel_during_an_upload_aborts_the_upload():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    photo = types.MessageMediaPhoto(
+        photo=types.Photo(id=5, access_hash=5, file_reference=b"", date=None, sizes=[], dc_id=1)
+    )
+    msg = message(1, media=photo)
+    msg.download_media = AsyncMock(return_value="/tmp/photo.jpg")
+    accounts = FakeAccounts([msg, message(2, "after")])
+    uploading = asyncio.Event()
+    chunks: list[int] = []
+
+    async def slow_upload(entity, path, progress_callback=None, **kwargs):
+        uploading.set()
+        for sent in range(1, 1000):
+            await asyncio.sleep(0.005)
+            chunks.append(sent)
+            progress_callback(sent, 1000)
+
+    accounts.dest.send_file.side_effect = slow_upload
+    engine, events = await _start(accounts, mode="copy")
+    await asyncio.wait_for(uploading.wait(), timeout=1.0)
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+    assert len(chunks) < 1000
+    assert engine.progress.transferred_count == 0
+
+
+async def test_cancel_while_waiting_for_a_job_slot_ends_the_job():
+    import asyncio
+
+    accounts = FakeAccounts([message(1, "a")])
+    engine = start_engine(accounts, semaphore=asyncio.Semaphore(0))
+    engine, events = await _start(accounts, engine=engine)
+    await asyncio.sleep(0.01)
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+    assert accounts.forwarded_ids == []
+
+
+async def test_server_shutdown_cancellation_is_not_reported_as_a_user_cancel(monkeypatch):
+    import asyncio
+
+    async def long_cooldown(self):
+        self._batch_counter += 1
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(RateLimiter, "batch_cooldown", long_cooldown)
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    engine, events = await _start(accounts)
+    await _wait_until(lambda: accounts.forwarded_ids == [1])
+
+    engine._task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await engine._task
+    assert [e["type"] for e in events if e["type"].startswith("job_")] == []
+
+
+# ── Checkpoints and counters ──────────────────────────────────────────
+
+
+async def test_each_message_is_checkpointed_as_soon_as_it_is_transferred(tmp_path):
+    import aiosqlite
+
+    from app.database import init_db
+
+    await init_db()
+    accounts = FakeAccounts([message(1, "a"), message(2, "b"), message(3, "c")])
+    seen_on_disk: dict[int, list[int]] = {}
+
+    async def forward(dest, msg_id, source):
+        async with aiosqlite.connect(tmp_path / "test.db") as other:
+            cursor = await other.execute("SELECT source_msg_id FROM messages WHERE status = 'done' ORDER BY 1")
+            seen_on_disk[msg_id] = [row[0] for row in await cursor.fetchall()]
+
+    accounts.dest.forward_messages.side_effect = forward
+
+    await run_transfer(accounts.messages, accounts=accounts, engine=start_engine(accounts, persist_checkpoints=True))
+
+    assert seen_on_disk == {1: [], 2: [1], 3: [1, 2]}
+
+
+async def test_a_failed_job_keeps_its_counts_in_the_history(tmp_path):
+    import aiosqlite
+
+    from app.database import init_db
+
+    await init_db()
+    accounts = FakeAccounts([message(1, "a"), message(2, "b"), message(3, "c")])
+
+    async def forward(dest, msg_id, source):
+        if msg_id == 2:
+            raise errors.AuthKeyUnregisteredError(request=None)
+
+    accounts.dest.forward_messages.side_effect = forward
+
+    run = await run_transfer(
+        accounts.messages, accounts=accounts, engine=start_engine(accounts, persist_checkpoints=True)
+    )
+
+    async with aiosqlite.connect(tmp_path / "test.db") as db:
+        row = await (await db.execute("SELECT status, total_messages, transferred_count FROM transfers")).fetchone()
+    assert run.engine.status.value == "failed"
+    assert row == ("failed", 3, 1)
+
+
+async def test_repeated_flood_waits_do_not_use_up_the_retry_attempts(monkeypatch):
+    monkeypatch.setenv("FLOOD_EXTRA_BUFFER", "0")
+    monkeypatch.setenv("FLOOD_AUTO_PAUSE_COUNT", "99")
+    accounts = FakeAccounts([message(1, "a")])
+    attempts: list[int] = []
+
+    async def flood_four_times(dest, msg_id, source):
+        attempts.append(msg_id)
+        if len(attempts) <= 4:
+            raise errors.FloodWaitError(request=None, capture=1)
+
+    accounts.dest.forward_messages.side_effect = flood_four_times
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert len(attempts) == 5
+    assert run.engine.progress.transferred_count == 1
+    assert run.engine.progress.failed_count == 0

@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 _DONE = "done"
 _SKIPPED = "skipped"
 _FAILED = "failed"
+_CANCELLED = "cancelled"  # the job was cancelled while this message was in hand; nothing is recorded
+
+
+class _TransferCancelled(Exception):
+    """Raised from a progress callback to abort a download or upload on cancel."""
 
 
 class TransferEngine(EventBroadcaster):
@@ -56,6 +61,11 @@ class TransferEngine(EventBroadcaster):
         self._pause_event = asyncio.Event()
         self._pause_event.set()  # not paused initially
         self._cancelled = False
+        self._cancel_event = asyncio.Event()
+        # True while a message is being sent. Cancel never interrupts that
+        # step from outside: whether the message arrived would be unknown.
+        self._in_transfer = False
+        self._started = False  # the job task has begun executing
         self._effective_mode: str = "forward"
         self._relay_a = None
         self._relay_b = None
@@ -101,6 +111,9 @@ class TransferEngine(EventBroadcaster):
         self.progress = TransferProgress()
         self.rate_limiter.reset()
         self._cancelled = False
+        self._cancel_event.clear()
+        self._in_transfer = False
+        self._started = False
         self._pause_event.set()
         self._effective_mode = config.mode.value
 
@@ -133,18 +146,74 @@ class TransferEngine(EventBroadcaster):
             self.status = TransferStatus.running
 
     def cancel(self) -> None:
+        """Stop the job now.
+
+        Waits (rate limiting, cooldowns, FloodWait, pause, message collection,
+        the queue for a job slot) are interrupted. A message that is being
+        sent is allowed to finish, except that a file download or upload in
+        progress is aborted; the job then ends before the next message.
+        """
         self._cancelled = True
+        self._cancel_event.set()
         self._pause_event.set()  # unblock if paused
         self.status = TransferStatus.cancelled
+        # A task that has not taken its first step yet would be cancelled without
+        # ever running its cleanup; _run() notices the flag instead.
+        if self.is_running and self._started and not self._in_transfer:
+            self._task.cancel()
+
+    async def _sleep(self, seconds: float) -> None:
+        """Sleep that returns early when the job is cancelled."""
+        try:
+            await asyncio.wait_for(self._cancel_event.wait(), timeout=seconds)
+        except TimeoutError:
+            pass
 
     # ── Core transfer loop ────────────────────────────
 
     async def _run(self) -> None:
-        if self._semaphore:
-            async with self._semaphore:
+        self._started = True
+        try:
+            if self._cancelled:
+                raise asyncio.CancelledError  # cancelled before the first step
+            if self._semaphore:
+                async with self._semaphore:
+                    await self._run_inner()
+            else:
                 await self._run_inner()
-        else:
-            await self._run_inner()
+        except asyncio.CancelledError:
+            if not self._cancelled:
+                raise  # not ours: the server is shutting down
+            # Cancelled by the user while still queued for a job slot.
+            db = await get_db() if self._persist_checkpoints else None
+            try:
+                await self._finish(db, "cancelled")
+            finally:
+                if db:
+                    await db.close()
+
+    async def _finish(self, db, final: str) -> None:
+        """Record and announce how the job ended."""
+        self.status = TransferStatus(final)
+        if self._persist_checkpoints and db:
+            await update_transfer_status(
+                db,
+                self.job_id,
+                final,
+                transferred_count=self.progress.transferred_count,
+                failed_count=self.progress.failed_count,
+                skipped_count=self.progress.skipped_count,
+            )
+        summary = {
+            "total": self.progress.total_messages,
+            "transferred": self.progress.transferred_count,
+            "failed": self.progress.failed_count,
+            "skipped": self.progress.skipped_count,
+            "elapsed": round(self.progress.elapsed_seconds, 1),
+        }
+        if final == "failed":
+            summary["error"] = self.progress.last_error or "Unknown error"
+        await self._broadcast(f"job_{final}", summary)
 
     async def _run_inner(self) -> None:
         self.status = TransferStatus.running
@@ -370,10 +439,20 @@ class TransferEngine(EventBroadcaster):
 
                 # Transfer the message
                 logger.debug("Transferring msg #%d (mode=%s)", msg.id, self._effective_mode)
-                result = await self._transfer_message(
-                    db, source_client, dest_client, dest_entity, source_entity_b, msg, self._effective_mode
-                )
+                self._in_transfer = True
+                try:
+                    result = await self._transfer_message(
+                        db, source_client, dest_client, dest_entity, source_entity_b, msg, self._effective_mode
+                    )
+                    # Make the outcome durable before anything else can interrupt:
+                    # a message that was sent must never be sent again.
+                    if self._persist_checkpoints and db:
+                        await db.commit()
+                finally:
+                    self._in_transfer = False
 
+                if result == _CANCELLED:
+                    break
                 if result == _DONE:
                     self.progress.transferred_count += 1
                     self.rate_limiter.increment_daily()
@@ -403,13 +482,14 @@ class TransferEngine(EventBroadcaster):
 
                 await self._broadcast("progress", self.progress.model_dump())
 
+                if self._cancelled:
+                    break
+
                 # Batch cooldown
                 await self.rate_limiter.batch_cooldown()
 
-                # Batch commit + relay cleanup during batch cooldown
+                # Relay cleanup during batch cooldown
                 if self.rate_limiter._batch_counter % get_settings().batch_size == 0:
-                    if self._persist_checkpoints and db:
-                        await db.commit()
                     if self._pending_relay_ids:
                         await self._session_manager.cleanup_relay_messages(self._pending_relay_ids)
                         self._pending_relay_ids.clear()
@@ -417,42 +497,17 @@ class TransferEngine(EventBroadcaster):
                 # Try to recover rate
                 self.rate_limiter.try_recover_rate()
 
-            # Final status
-            if self._cancelled:
-                self.status = TransferStatus.cancelled
-                final = "cancelled"
-            else:
-                self.status = TransferStatus.completed
-                final = "completed"
+            await self._finish(db, "cancelled" if self._cancelled else "completed")
 
-            if self._persist_checkpoints:
-                await update_transfer_status(
-                    db,
-                    self.job_id,
-                    final,
-                    transferred_count=self.progress.transferred_count,
-                    failed_count=self.progress.failed_count,
-                    skipped_count=self.progress.skipped_count,
-                )
-            await self._broadcast(
-                f"job_{final}",
-                {
-                    "total": self.progress.total_messages,
-                    "transferred": self.progress.transferred_count,
-                    "failed": self.progress.failed_count,
-                    "skipped": self.progress.skipped_count,
-                    "elapsed": round(self.progress.elapsed_seconds, 1),
-                },
-            )
-
+        except asyncio.CancelledError:
+            if not self._cancelled:
+                raise  # not ours: the server is shutting down
+            await self._finish(db, "cancelled")
         except Exception as e:
             logger.exception("Transfer failed")
-            self.status = TransferStatus.failed
             _strategy, reason = classify(e)
             self.progress.last_error = reason
-            if self._persist_checkpoints:
-                await update_transfer_status(db, self.job_id, "failed")
-            await self._broadcast("job_failed", {"error": reason})
+            await self._finish(db, "failed")
         finally:
             # Final relay cleanup
             if self._pending_relay_ids and self._session_manager:
@@ -481,7 +536,8 @@ class TransferEngine(EventBroadcaster):
     ) -> str:
         """Transfer a single message using strategy-based error recovery."""
         max_attempts = 3
-        for attempt in range(max_attempts):
+        attempt = 0  # failed attempts that count against max_attempts; waiting out a FloodWait is not one
+        while True:
             try:
                 if mode == "forward":
                     await dest_client.forward_messages(dest_entity, msg.id, source_entity_b)
@@ -498,6 +554,9 @@ class TransferEngine(EventBroadcaster):
                     await record_message(db, self.job_id, msg.id, "done")
                 await self._broadcast("message_transferred", {"message_id": msg.id})
                 return _DONE
+
+            except _TransferCancelled:
+                return _CANCELLED
 
             except Exception as exc:
                 # Intercept ChatForwardsRestrictedError in relay_forward mode
@@ -534,9 +593,11 @@ class TransferEngine(EventBroadcaster):
                         self.progress.is_rate_limited = True
                         self.progress.rate_limit_wait_seconds = exc.seconds
                         await self._broadcast("rate_limited", {"wait_seconds": exc.seconds})
-                        await asyncio.sleep(exc.seconds * get_settings().flood_extra_buffer)
+                        await self._sleep(exc.seconds * get_settings().flood_extra_buffer)
                         self.progress.is_rate_limited = False
                         self.progress.rate_limit_wait_seconds = None
+                        if self._cancelled:
+                            return _CANCELLED
                         self.rate_limiter.record_flood_wait()
 
                         if self.rate_limiter.should_auto_pause():
@@ -545,24 +606,27 @@ class TransferEngine(EventBroadcaster):
                             self.pause()
                             await self._pause_event.wait()
                             if self._cancelled:
-                                return _FAILED
-                    continue  # retry after pause
+                                return _CANCELLED
+                    continue  # try again after the wait
 
                 # Strategy.retry — exponential backoff
-                if attempt == max_attempts - 1:
+                attempt += 1
+                if attempt >= max_attempts:
                     if self._persist_checkpoints:
                         await record_message(db, self.job_id, msg.id, "failed", error=reason)
                     await self._broadcast("message_failed", {"message_id": msg.id, "error": reason})
                     return _FAILED
-                await asyncio.sleep(2**attempt)
-
-        return _FAILED
+                await self._sleep(2 ** (attempt - 1))
+                if self._cancelled:
+                    return _CANCELLED
 
     def _make_progress_cb(self, msg_id: int, phase: str, total_bytes: int):
         """Create a Telethon progress_callback that broadcasts download/upload %."""
         last_pct = [-1]  # mutable for closure
 
         def callback(current, total):
+            if self._cancelled:
+                raise _TransferCancelled
             t = total or total_bytes
             pct = int(current / t * 100) if t else 0
             # Only broadcast every 10% to avoid flooding SSE

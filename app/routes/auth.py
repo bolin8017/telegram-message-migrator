@@ -17,6 +17,7 @@ from slowapi.util import get_remote_address
 from telethon import TelegramClient, errors
 
 from ..config import get_settings
+from ..middleware import get_user_context
 from ..models import (
     AccountInfo,
     AuthStatusResponse,
@@ -70,6 +71,16 @@ def _get_session_manager(request: Request) -> SessionManager | None:
     return None
 
 
+async def _optional_session_manager(request: Request) -> SessionManager | None:
+    """The caller's SessionManager, or None when there is no valid session."""
+    try:
+        return (await get_user_context(request)).session_manager
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+        return None
+
+
 # ── Session upgrade after successful login (multi-user) ───────────────
 
 
@@ -87,10 +98,7 @@ async def _upgrade_session_after_login(
     """
     from ..crypto import derive_key, encrypt
     from ..database import get_db, upgrade_session_user_id
-    from ..live_forwarder import LiveForwarder
-    from ..middleware import hash_token
-    from ..rate_limiter import RateLimiter
-    from ..transfer_engine import TransferEngine
+    from ..middleware import attach_runtime, hash_token
     from ..user_context import get_context
 
     s = get_settings()
@@ -158,18 +166,7 @@ async def _upgrade_session_after_login(
         sm.set_client(account, client)
         ctx.session_manager = sm
 
-    # Create TransferEngine and LiveForwarder
-    semaphore = request.app.state.semaphore if hasattr(request.app.state, "semaphore") else None
-    ctx.engine = TransferEngine(
-        session_manager=ctx.session_manager,
-        semaphore=semaphore,
-        max_messages=s.max_messages_per_job,
-        persist_checkpoints=False,  # multi-user: RAM only
-    )
-    ctx.live_forwarder = LiveForwarder(session_manager=ctx.session_manager)
-
-    if ctx.rate_limiter is None:
-        ctx.rate_limiter = RateLimiter()
+    attach_runtime(ctx, request.app)
 
     logger.info("Session upgraded for user %d (account %s)", user_id, account)
 
@@ -180,20 +177,11 @@ async def _upgrade_session_after_login(
 @router.get("/status", response_model=AuthStatusResponse)
 async def get_auth_status(request: Request):
     """Return authorization status for both accounts."""
-    s = get_settings()
     result: dict = {"account_a": None, "account_b": None}
 
-    if s.single_user_mode:
-        sm = request.app.state.session_manager
-    else:
-        # Multi-user: resolve SessionManager from UserContext via session cookie.
-        # Return empty result (not 401) if no session — the onboarding wizard
-        # calls this endpoint to detect whether the user is already logged in.
-        from ..user_context import get_context
-
-        token = request.cookies.get("session_id")
-        ctx = get_context(token) if token else None
-        sm = ctx.session_manager if ctx else None
+    # Report "not logged in" (not 401) when there is no valid session — the
+    # onboarding wizard calls this endpoint to find out where the user stands.
+    sm = await _optional_session_manager(request)
 
     if sm is not None:
         for account in ("account_a", "account_b"):
@@ -429,20 +417,7 @@ async def submit_2fa(request: Request, account: AccountKey, body: Submit2FAReque
 @router.post("/logout/{account}")
 async def logout(request: Request, account: AccountKey):
     """Log out and delete session for the specified account."""
-    sm = _get_session_manager(request)
-    if sm is not None:
-        # SINGLE_USER_MODE
-        if await sm.is_authorized(account):
-            client = sm.get_client(account)
-            await client.log_out()
-    else:
-        # Multi-user mode: resolve from UserContext
-        from ..user_context import get_context
-
-        token = request.cookies.get("session_id")
-        ctx = get_context(token) if token else None
-        if ctx and ctx.session_manager:
-            if await ctx.session_manager.is_authorized(account):
-                client = ctx.session_manager.get_client(account)
-                await client.log_out()
+    sm = await _optional_session_manager(request)
+    if sm is not None and await sm.is_authorized(account):
+        await sm.get_client(account).log_out()
     return {"status": "ok"}

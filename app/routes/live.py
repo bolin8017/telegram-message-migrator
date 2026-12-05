@@ -11,8 +11,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ..config import get_settings
-from ..middleware import resolve_session_manager
+from ..middleware import get_user_context, resolve_session_manager
 from ..models import LiveForwardStart
 
 logger = logging.getLogger(__name__)
@@ -33,24 +32,12 @@ _LIVE_EVENTS = frozenset(
 # ── Mode-aware helpers ────────────────────────────────────────────────
 
 
-def _get_live_forwarder(request: Request):
-    """Get the user's LiveForwarder based on mode.
+async def _get_live_forwarder(request: Request):
+    """Get the caller's LiveForwarder.
 
     Raises HTTPException(400) if the forwarder is not available.
     """
-    s = get_settings()
-    if s.single_user_mode:
-        lf = request.app.state.live_forwarder
-    else:
-        token = request.cookies.get("session_id")
-        if not token:
-            raise HTTPException(401, "Not authenticated")
-        from ..user_context import get_context
-
-        ctx = get_context(token)
-        if not ctx:
-            raise HTTPException(401, "Session expired")
-        lf = ctx.live_forwarder
+    lf = (await get_user_context(request)).live_forwarder
     if lf is None:
         raise HTTPException(400, "Live forwarder not available. Please re-login.")
     return lf
@@ -62,13 +49,13 @@ def _get_live_forwarder(request: Request):
 @router.post("/start")
 async def start_live(request: Request, config: LiveForwardStart):
     """Start live forwarding."""
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     if not await sm.is_authorized("account_a"):
         raise HTTPException(400, "Account A not logged in")
     if not await sm.is_authorized("account_b"):
         raise HTTPException(400, "Account B not logged in")
 
-    lf = _get_live_forwarder(request)
+    lf = await _get_live_forwarder(request)
     try:
         await lf.start(
             source_chat_id=config.source_chat_id,
@@ -89,7 +76,7 @@ async def start_live(request: Request, config: LiveForwardStart):
 @router.post("/stop")
 async def stop_live(request: Request):
     """Stop live forwarding."""
-    lf = _get_live_forwarder(request)
+    lf = await _get_live_forwarder(request)
     await lf.stop()
     return {"status": "stopped", "stats": lf.stats}
 
@@ -97,7 +84,7 @@ async def stop_live(request: Request):
 @router.get("/status")
 async def live_status(request: Request):
     """Get live forwarder status."""
-    lf = _get_live_forwarder(request)
+    lf = await _get_live_forwarder(request)
     return {
         "active": lf.active,
         "source_chat_id": lf.source_chat_id,
@@ -109,7 +96,7 @@ async def live_status(request: Request):
 @router.get("/events")
 async def live_events(request: Request):
     """SSE stream of live forwarding events."""
-    lf = _get_live_forwarder(request)
+    lf = await _get_live_forwarder(request)
     queue = lf.subscribe()
 
     async def event_stream():

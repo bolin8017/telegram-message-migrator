@@ -107,7 +107,7 @@ async def list_chats(
     sort: str = "recent",
 ):
     """List dialogs for the given account, returns JSON."""
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
@@ -146,7 +146,7 @@ async def list_messages(
     date_to: str | None = None,
 ):
     """Get messages from a chat, returns JSON."""
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
@@ -182,7 +182,7 @@ async def chat_date_range(request: Request, account: AccountKey, chat_id: int):
     """Get date boundaries and total message count for a chat."""
     import asyncio
 
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
@@ -222,7 +222,7 @@ async def message_dates(
 
     from ..database import get_cached_message_dates, get_db, set_cached_message_dates
 
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
@@ -256,7 +256,7 @@ async def message_dates(
 @router.get("/{account}/{chat_id}/info")
 async def chat_info(request: Request, account: AccountKey, chat_id: int):
     """Get chat details (JSON)."""
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")

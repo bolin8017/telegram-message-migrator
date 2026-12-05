@@ -1,4 +1,4 @@
-"""One version number, stated in three places, must agree."""
+"""One version number, stated in several places, must agree."""
 
 import json
 import re
@@ -18,8 +18,12 @@ def test_backend_frontend_and_changelog_state_the_same_version():
     frontend = json.loads((ROOT / "frontend" / "package.json").read_text())["version"]
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text())["version"]
 
+    uv_lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    locked_self = next(pkg for pkg in uv_lock["package"] if pkg["name"] == "telegram-message-migrator")
+
     assert frontend == backend
     assert lock == backend
+    assert locked_self["version"] == backend  # run `make lock` after bumping the version
     assert _released_versions()[0] == backend
 
 

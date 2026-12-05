@@ -26,6 +26,10 @@ make lint     # run linter
 make format   # auto-format code
 ```
 
+## Dependencies
+
+Python dependencies are declared in `pyproject.toml` and pinned, with hashes, in `uv.lock`. CI and the Docker image install from the lock file. After adding or changing a dependency run `make lock` ([uv](https://docs.astral.sh/uv/) required) and commit the updated `uv.lock`; CI fails if it is out of date. Frontend dependencies are pinned in `frontend/package-lock.json` and installed with `npm ci`.
+
 ## Code Standards
 
 - Python 3.11+, type hints encouraged

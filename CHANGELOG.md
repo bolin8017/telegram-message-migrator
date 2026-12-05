@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Python dependencies are now pinned, with hashes, in `uv.lock`. The Docker image and both CI test jobs install exactly those versions and fail if the lock file no longer matches `pyproject.toml`; before, every image build resolved the newest versions allowed by the ranges in `pyproject.toml`. `pip-audit` now audits the lock file. Dependabot keeps `uv.lock` up to date (the `uv` ecosystem replaces `pip` in its configuration). Run `make lock` after changing a dependency.
+
 ## [0.3.1] - 2026-12-05
 
 A correctness and security release. It follows a full review of the code (`docs/reviews/2026-12-05-comprehensive-review.md`). The findings of that review, and the security findings reported alongside it, are addressed here, with one exception: a lock file for Python dependencies and the open dependency updates (ops-5) follow in the next release.

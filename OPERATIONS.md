@@ -14,7 +14,8 @@ For the security disclosure process see [`SECURITY.md`](SECURITY.md).
 client
   └─> Cloudflare proxy (orange cloud, "Full" TLS mode)
          └─> GCP e2-micro VM (us-west1-b, external IP)
-                ├─> :80, :443  Caddy 2.x (tls internal, trusts CF edge IPs)
+                ├─> :80, :443  Caddy 2.x (tls internal, trusts CF edge IPs,
+                │              passes the resolved client IP to the app)
                 └─> :8000     FastAPI (uvicorn, single worker)
                                 ├─ SQLite at /data/data.db (encrypted creds/sessions in multi-user mode)
                                 └─ Telethon .session files at /data/sessions/

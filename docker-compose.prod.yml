@@ -4,6 +4,13 @@ services:
     ports: !reset []
     expose:
       - "8000"
+    environment:
+      # uvicorn takes the client address from X-Forwarded-For only for peers
+      # listed here (default: loopback), so behind Caddy every visitor looked
+      # like the Caddy container and shared one rate-limit bucket. Trusting
+      # any peer is safe in this overlay only: the app port is not published,
+      # so Caddy is the sole peer, and Caddy overwrites the header (Caddyfile).
+      FORWARDED_ALLOW_IPS: "*"
     deploy:
       resources:
         limits:

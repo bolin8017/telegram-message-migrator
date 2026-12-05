@@ -140,7 +140,7 @@ telegram-message-migrator/
 - Copy file: 5s + 30% jitter
 - Batch cooldown: 15s pause every 20 messages
 - Long pause: 1-3 min random rest every 100 messages
-- Daily cap: 1500 messages per 24-hour window; at the cap a job waits for the next window and continues by itself (`TransferEngine._wait_for_daily_window`)
+- Daily cap: 1500 messages per 24-hour window; at the cap a job waits for the next window and continues by itself (`TransferEngine._wait_for_daily_window`). The count is in memory; when a job starts it is restored from the owner's job records of the last 24 hours (`RateLimiter.restore_daily`), so a restart does not hand out a new allowance
 - Average pace with the waits above: about 4.5 s per forwarded message, 4.95 s per copied text (`average_seconds_per_message`, checked against the limiter on a simulated clock in `tests/test_rate_limiter.py`). Jitter moves each send inside its interval; it does not slow the average
 - FloodWait: obey wait time, halve rate, auto-pause after 2 occurrences in 30 min
 

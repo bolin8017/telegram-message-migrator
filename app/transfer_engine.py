@@ -16,6 +16,7 @@ from .database import (
     get_db,
     get_done_msg_ids_for_route,
     get_processed_msg_ids,
+    get_recent_sends,
     record_message,
     set_transfer_route,
     update_transfer_status,
@@ -408,6 +409,11 @@ class TransferEngine(EventBroadcaster):
                     cfg.target_chat_id,
                     owner_user_id=self._owner_user_id,
                 )
+                # The daily count is kept in memory; after a restart the records are
+                # what remembers how much of today's allowance is used.
+                sent, first_at = await get_recent_sends(db, self._owner_user_id, datetime.now(UTC) - timedelta(days=1))
+                if first_at is not None:
+                    self.rate_limiter.restore_daily(sent, first_at.timestamp())
             else:
                 processed = set()
 

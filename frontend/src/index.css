@@ -1,6 +1,29 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+
+/* daisyUI 5 is configured here instead of in tailwind.config: "light" is the
+   default theme and "dark" follows the system preference. The theme toggle
+   overrides both by setting data-theme on <html>. */
+@plugin "daisyui" {
+  themes: light --default, dark --prefersdark;
+}
+
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+}
 
 /* Message date dot indicator */
 .rdp-has-messages .rdp-day_button {
@@ -16,5 +39,5 @@
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background-color: oklch(var(--p));
+  background-color: var(--color-primary);
 }

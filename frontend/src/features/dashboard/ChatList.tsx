@@ -94,13 +94,13 @@ export default function ChatList({
       <div className="p-3 space-y-2 border-b border-base-300">
         <input
           type="text"
-          className="input input-bordered input-sm w-full"
+          className="input input-sm w-full"
           placeholder="Search chats..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
         <select
-          className="select select-bordered select-sm w-full"
+          className="select select-sm w-full"
           value={sort}
           onChange={(e) => setSort(e.target.value as SortOption)}
         >

@@ -111,3 +111,58 @@ def test_relay_settings_defaults():
     assert s.relay_forward_base_delay == 4.0
     assert s.live_relay_cleanup_threshold == 10
     assert s.relay_group_title == "TMM Relay"
+
+
+# ── A .env shared with docker compose and Caddy ───────────────────────
+
+
+def _write_env(directory, monkeypatch, body: str) -> None:
+    (directory / ".env").write_text(body)
+    monkeypatch.chdir(directory)
+    for name in ("SINGLE_USER_MODE", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "CORS_ORIGINS", "SERVER_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_env_file_may_carry_keys_meant_for_compose_and_caddy(tmp_path, monkeypatch):
+    """`.env.example` documents these keys; running outside Docker must not crash on them."""
+    from app.config import Settings
+
+    _write_env(
+        tmp_path,
+        monkeypatch,
+        "SINGLE_USER_MODE=true\nTELEGRAM_API_ID=1\nTELEGRAM_API_HASH=abc\n"
+        "DOMAIN=example.com\nTLS_MODE=tls internal\nAPP_TAG=sha-abc1234\nPORT=8000\nBIND_ADDR=127.0.0.1\n",
+    )
+
+    settings = Settings()
+
+    assert settings.single_user_mode is True
+    assert settings.telegram_api_id == 1
+
+
+def test_cors_origins_are_read_from_the_env_file(tmp_path, monkeypatch):
+    from app.config import Settings
+
+    _write_env(tmp_path, monkeypatch, "CORS_ORIGINS=https://a.example,https://b.example\n")
+
+    assert Settings().cors_origins == "https://a.example,https://b.example"
+
+
+def test_every_key_in_env_example_is_accepted(tmp_path, monkeypatch):
+    """Uncomment every documented key: the file must still load."""
+    import re
+    from pathlib import Path
+
+    from app.config import Settings
+
+    example = (Path(__file__).resolve().parent.parent / ".env.example").read_text()
+    lines = []
+    for line in example.splitlines():
+        match = re.match(r"^#?\s*([A-Z][A-Z0-9_]*)=(.*)$", line)
+        if match:
+            key, value = match.groups()
+            value = value.split("#")[0].strip() or {"TELEGRAM_API_ID": "1"}.get(key, "x" * 32)
+            lines.append(f"{key}={value}")
+    _write_env(tmp_path, monkeypatch, "\n".join(lines) + "\n")
+
+    Settings()  # must not raise

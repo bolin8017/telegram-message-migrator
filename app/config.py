@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     server_secret: str | None = None
 
     # App
+    cors_origins: str | None = None  # comma-separated; unset = localhost dev origins
     log_level: str = "INFO"
     log_file: Path | None = None
     log_format: str = "text"  # "text" or "json"
@@ -91,7 +92,10 @@ class Settings(BaseSettings):
     request_retries: int = 3
     connection_retries: int = 3
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # The same .env is read by docker compose and Caddy (DOMAIN, TLS_MODE,
+    # APP_TAG, PORT, BIND_ADDR). Keys that are not ours are ignored rather than
+    # rejected, or the documented .env would crash the app outside Docker.
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
 
 _settings: Settings | None = None

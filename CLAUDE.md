@@ -116,7 +116,7 @@ telegram-message-migrator/
 - React 19 with TypeScript strict mode
 - State: Zustand for global state, React Query for server state
 - Styling: Tailwind CSS + DaisyUI component library
-- Routing: React Router v7 (declarative `BrowserRouter` API, imported from `react-router`)
+- Routing: React Router v8 (declarative `BrowserRouter` API, imported from `react-router`)
 - Testing: Vitest + Testing Library
 - Path alias: `@/*` maps to `./src/*`
 - Vite dev server proxies `/api` and `/health` to FastAPI at `:8000`

@@ -215,6 +215,9 @@ class LiveForwarder(EventBroadcaster):
                 self._broadcast_sync("live_rate_limited", {"wait_seconds": exc.seconds})
                 await asyncio.sleep(exc.seconds * get_settings().flood_extra_buffer)
                 self.rate_limiter.record_flood_wait()
+            elif strategy == Strategy.skip:
+                self.stats["skipped"] += 1
+                self._broadcast_sync("live_message", {"message_id": msg.id, "status": "skipped", "reason": reason})
             elif strategy == Strategy.fail:
                 self.stats["failed"] += 1
                 self._broadcast_sync("live_error", {"message_id": msg.id, "error": reason, "fatal": True})

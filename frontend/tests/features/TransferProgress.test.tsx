@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import TransferProgress from '../../src/features/dashboard/TransferProgress';
+import { useTransferStore } from '../../src/stores/transferStore';
+import * as transferApi from '../../src/api/transfer';
+
+vi.mock('../../src/api/transfer');
+
+class FakeEventSource {
+  static last: FakeEventSource | null = null;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  listeners: Record<string, ((e: unknown) => void)[]> = {};
+  constructor(public url: string) {
+    FakeEventSource.last = this;
+  }
+  addEventListener(name: string, handler: (e: unknown) => void) {
+    (this.listeners[name] ??= []).push(handler);
+  }
+  close() {}
+  emit(name: string, data: unknown) {
+    for (const handler of this.listeners[name] ?? []) handler({ data: JSON.stringify(data) });
+  }
+}
+
+const RUNNING = {
+  total_messages: 200,
+  transferred_count: 20,
+  failed_count: 0,
+  skipped_count: 0,
+  percent: 10,
+  elapsed_seconds: 60,
+  estimated_remaining_seconds: 540,
+  last_error: null,
+  is_rate_limited: false,
+  rate_limit_wait_seconds: null,
+  mode: 'forward',
+};
+
+function renderProgress(progress: Record<string, unknown> = RUNNING) {
+  useTransferStore.setState({ jobId: 'abc123', status: 'running' });
+  useTransferStore.getState().updateProgress(progress);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TransferProgress />
+    </QueryClientProvider>,
+  );
+  return FakeEventSource.last!;
+}
+
+function emit(source: FakeEventSource, name: string, data: unknown) {
+  act(() => source.emit(name, data));
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  FakeEventSource.last = null;
+  vi.stubGlobal('EventSource', FakeEventSource);
+  useTransferStore.getState().reset();
+  HTMLDialogElement.prototype.showModal = vi.fn();
+  HTMLDialogElement.prototype.close = vi.fn();
+  vi.mocked(transferApi.getTransferStatus).mockResolvedValue({ job_id: 'abc123', status: 'running', progress: null });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('TransferProgress', () => {
+  it('says the chat is being read while there is no plan yet', () => {
+    renderProgress({ ...RUNNING, total_messages: 0, transferred_count: 0, percent: 0 });
+
+    expect(screen.getByText(/Reading the source chat/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 \/ 0 transferred/)).not.toBeInTheDocument();
+  });
+
+  it('shows how messages are being transferred, including a fallback to copy', () => {
+    const source = renderProgress({ ...RUNNING, mode: 'relay_forward' });
+    expect(screen.getByText(/Forwarding through a relay group/)).toBeInTheDocument();
+
+    emit(source, 'progress', { ...RUNNING, mode: 'copy' });
+
+    expect(screen.getByText(/Copying as new messages/)).toBeInTheDocument();
+  });
+
+  it('shows the file that is being downloaded or uploaded and clears it afterwards', () => {
+    const source = renderProgress({ ...RUNNING, mode: 'copy' });
+
+    emit(source, 'file_progress', { message_id: 7, phase: 'upload', percent: 40, size_mb: 12.3 });
+    expect(screen.getByText(/Uploading file: 40% of 12.3 MB/)).toBeInTheDocument();
+
+    emit(source, 'message_transferred', { message_id: 7 });
+    expect(screen.queryByText(/Uploading file/)).not.toBeInTheDocument();
+  });
+
+  it('lists skipped and failed messages with their reasons', () => {
+    const source = renderProgress();
+
+    emit(source, 'message_skipped', { message_id: 12, reason: 'Game cannot be copied' });
+    emit(source, 'message_failed', { message_id: 15, error: 'Connection lost' });
+
+    expect(screen.getByText('2 messages were not transferred')).toBeInTheDocument();
+    expect(screen.getByText(/#12/)).toHaveTextContent('skipped: Game cannot be copied');
+    expect(screen.getByText(/#15/)).toHaveTextContent('failed: Connection lost');
+  });
+
+  it('keeps that list on the result screen', () => {
+    const source = renderProgress();
+    emit(source, 'message_skipped', { message_id: 12, reason: 'Game cannot be copied' });
+
+    emit(source, 'job_completed', { total: 200, transferred: 199, failed: 0, skipped: 1, remaining: 0 });
+
+    expect(screen.getByText('Transfer completed!')).toBeInTheDocument();
+    expect(screen.getByText('1 message was not transferred')).toBeInTheDocument();
+  });
+
+  it('remembers only the most recent hundred reasons', () => {
+    const source = renderProgress();
+
+    act(() => {
+      for (let id = 1; id <= 130; id++) source.emit('message_skipped', { message_id: id, reason: 'Poll could not be copied' });
+    });
+
+    expect(useTransferStore.getState().issues).toHaveLength(100);
+    expect(useTransferStore.getState().issues[0]!.messageId).toBe(31);
+    expect(screen.getByText('130 messages were not transferred')).toBeInTheDocument();
+  });
+});

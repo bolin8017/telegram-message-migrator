@@ -14,7 +14,26 @@ export interface BackendProgress {
   rate_limit_wait_seconds?: number | null;
   remaining_count?: number;
   remaining_from?: string | null;
+  mode?: string | null;
 }
+
+/** A file being moved for the message in hand (copy mode). */
+export interface FileProgress {
+  messageId: number;
+  phase: 'download' | 'upload';
+  percent: number;
+  sizeMb: number;
+}
+
+/** A message that was not transferred, and why. */
+export interface TransferIssue {
+  messageId: number;
+  kind: 'skipped' | 'failed';
+  reason: string;
+}
+
+/** Reasons are kept for the most recent messages only; the count keeps going. */
+export const MAX_ISSUES = 100;
 
 interface TransferState {
   jobId: string | null;
@@ -34,11 +53,19 @@ interface TransferState {
   /** Messages the job's limit left untransferred, and the date of the first of them. */
   remainingCount: number;
   remainingFrom: string | null;
+  /** How messages are actually being transferred: forward, relay_forward or copy. */
+  mode: string | null;
+  fileProgress: FileProgress | null;
+  /** The most recent skipped or failed messages (at most MAX_ISSUES) and how many there were in all. */
+  issues: TransferIssue[];
+  issueCount: number;
   // Actions
   setJobId: (id: string | null) => void;
   setStatus: (status: TransferStatus | 'idle') => void;
   setConfig: (config: Partial<TransferJobCreate>) => void;
   updateProgress: (progress: BackendProgress) => void;
+  setFileProgress: (progress: FileProgress | null) => void;
+  addIssue: (issue: TransferIssue) => void;
   reset: () => void;
 }
 
@@ -58,6 +85,10 @@ const initialState = {
   rateLimitWaitSeconds: null as number | null,
   remainingCount: 0,
   remainingFrom: null as string | null,
+  mode: null as string | null,
+  fileProgress: null as FileProgress | null,
+  issues: [] as TransferIssue[],
+  issueCount: 0,
 };
 
 export const useTransferStore = create<TransferState>()((set) => ({
@@ -79,6 +110,13 @@ export const useTransferStore = create<TransferState>()((set) => ({
       rateLimitWaitSeconds: p.rate_limit_wait_seconds !== undefined ? p.rate_limit_wait_seconds : state.rateLimitWaitSeconds,
       remainingCount: p.remaining_count !== undefined ? p.remaining_count : state.remainingCount,
       remainingFrom: p.remaining_from !== undefined ? p.remaining_from : state.remainingFrom,
+      mode: p.mode !== undefined ? p.mode : state.mode,
+    })),
+  setFileProgress: (fileProgress) => set({ fileProgress }),
+  addIssue: (issue) =>
+    set((state) => ({
+      issues: [...state.issues, issue].slice(-MAX_ISSUES),
+      issueCount: state.issueCount + 1,
     })),
   reset: () => set(initialState),
 }));

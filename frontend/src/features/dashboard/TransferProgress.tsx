@@ -6,13 +6,43 @@ import {
   cancelJob,
   getTransferStatus,
 } from '../../api/transfer';
-import { useTransferStore, type BackendProgress } from '../../stores/transferStore';
+import { useTransferStore, type BackendProgress, type TransferIssue } from '../../stores/transferStore';
 import { useSSE } from '../../hooks/useSSE';
 import { markJobDismissed } from './dismissedJob';
 import FloodWaitTimer from '../../components/FloodWaitTimer';
 import type { TransferStatus as TransferStatusType } from '../../types/api';
 
 const TERMINAL_EVENTS = ['job_completed', 'job_failed', 'job_cancelled'] as const;
+
+/** What the engine is doing with each message; it can differ from what was asked for. */
+const MODE_LABELS: Record<string, string> = {
+  forward: 'Forwarding (keeps the original sender)',
+  relay_forward: 'Forwarding through a relay group (the destination account cannot see the source chat)',
+  copy: 'Copying as new messages',
+};
+
+function IssueList({ issues, count }: { issues: TransferIssue[]; count: number }) {
+  if (count === 0) return null;
+  return (
+    <details className="collapse collapse-arrow bg-base-200">
+      <summary className="collapse-title text-sm font-medium">
+        {count === 1 ? '1 message was not transferred' : `${count.toLocaleString()} messages were not transferred`}
+      </summary>
+      <div className="collapse-content text-sm">
+        {count > issues.length && (
+          <p className="text-base-content/60 mb-1">Showing the most recent {issues.length}.</p>
+        )}
+        <ul className="space-y-0.5 max-h-48 overflow-y-auto">
+          {issues.map((issue) => (
+            <li key={`${issue.messageId}-${issue.kind}`}>
+              #{issue.messageId} {issue.kind}: {issue.reason}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </details>
+  );
+}
 
 function formatTime(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -39,6 +69,12 @@ export default function TransferProgress() {
   );
   const remainingCount = useTransferStore((s) => s.remainingCount);
   const remainingFrom = useTransferStore((s) => s.remainingFrom);
+  const mode = useTransferStore((s) => s.mode);
+  const fileProgress = useTransferStore((s) => s.fileProgress);
+  const issues = useTransferStore((s) => s.issues);
+  const issueCount = useTransferStore((s) => s.issueCount);
+  const setFileProgress = useTransferStore((s) => s.setFileProgress);
+  const addIssue = useTransferStore((s) => s.addIssue);
   const updateProgress = useTransferStore((s) => s.updateProgress);
   const setStatus = useTransferStore((s) => s.setStatus);
   const reset = useTransferStore((s) => s.reset);
@@ -127,6 +163,35 @@ export default function TransferProgress() {
       });
   }, [updateProgress, setStatus]);
 
+  const handleFileProgress = useCallback(
+    (data: unknown) => {
+      const file = data as { message_id: number; phase: 'download' | 'upload'; percent: number; size_mb: number };
+      setFileProgress({ messageId: file.message_id, phase: file.phase, percent: file.percent, sizeMb: file.size_mb });
+    },
+    [setFileProgress],
+  );
+
+  // The message in hand is done one way or another: its file is no longer moving.
+  const handleTransferred = useCallback(() => setFileProgress(null), [setFileProgress]);
+
+  const handleSkipped = useCallback(
+    (data: unknown) => {
+      const skipped = data as { message_id: number; reason?: string };
+      setFileProgress(null);
+      addIssue({ messageId: skipped.message_id, kind: 'skipped', reason: skipped.reason ?? 'no reason given' });
+    },
+    [addIssue, setFileProgress],
+  );
+
+  const handleMessageFailed = useCallback(
+    (data: unknown) => {
+      const failed = data as { message_id: number; error?: string };
+      setFileProgress(null);
+      addIssue({ messageId: failed.message_id, kind: 'failed', reason: failed.error ?? 'no reason given' });
+    },
+    [addIssue, setFileProgress],
+  );
+
   const handleSSEError = useCallback(() => {
     updateProgress({ last_error: 'Connection lost. Attempting to reconnect...' });
   }, [updateProgress]);
@@ -141,6 +206,10 @@ export default function TransferProgress() {
       auth_expired: handleAuthExpired,
       auto_paused: handleAutoPaused,
       daily_cap: handleDailyCap,
+      file_progress: handleFileProgress,
+      message_transferred: handleTransferred,
+      message_skipped: handleSkipped,
+      message_failed: handleMessageFailed,
     },
     onOpen: handleOpen,
     onError: handleSSEError,
@@ -171,6 +240,8 @@ export default function TransferProgress() {
     status === 'completed' || status === 'failed' || status === 'cancelled';
   const isRunning = status === 'running';
   const isPaused = status === 'paused';
+  // Running, but nothing counted yet: the plan is still being built.
+  const isPlanning = isRunning && totalMessages === 0 && transferredCount === 0 && skippedCount === 0;
 
   const handleFloodWaitExpire = useCallback(() => {
     updateProgress({ is_rate_limited: false, rate_limit_wait_seconds: null });
@@ -238,6 +309,8 @@ export default function TransferProgress() {
           </div>
         )}
 
+        {isTerminal && <IssueList issues={issues} count={issueCount} />}
+
         {isTerminal && (
           <div className="card-actions justify-end mt-2">
             <button
@@ -256,31 +329,56 @@ export default function TransferProgress() {
         {/* ── Active progress ───────────────────────── */}
         {!isTerminal && (
           <>
-            {/* Progress bar */}
-            <progress
-              ref={percentRef}
-              className="progress progress-primary w-full"
-              value={percent}
-              max={100}
-            />
+            {isPlanning ? (
+              /* The job reads the whole range once before it sends anything. */
+              <div className="flex items-center gap-2 text-sm text-base-content/80">
+                <span className="loading loading-spinner loading-sm" />
+                Reading the source chat to plan the transfer. Long chats take a few minutes.
+              </div>
+            ) : (
+              <>
+                {/* Progress bar */}
+                <progress
+                  ref={percentRef}
+                  className="progress progress-primary w-full"
+                  value={percent}
+                  max={100}
+                />
 
-            {/* Stats row */}
-            <div className="text-sm text-base-content/80">
-              <span ref={countRef}>{transferredCount}</span> /{' '}
-              {totalMessages.toLocaleString()} transferred, {failedCount}{' '}
-              failed, {skippedCount} skipped
-            </div>
+                {/* Stats row */}
+                <div className="text-sm text-base-content/80">
+                  <span ref={countRef}>{transferredCount}</span> /{' '}
+                  {totalMessages.toLocaleString()} transferred, {failedCount}{' '}
+                  failed, {skippedCount} skipped
+                </div>
 
-            {/* Time info */}
-            <div className="text-sm text-base-content/60 flex gap-4">
-              <span>Elapsed: {formatTime(elapsedSeconds)}</span>
-              <span>
-                ETA:{' '}
-                {estimatedRemainingSeconds != null
-                  ? formatTime(estimatedRemainingSeconds)
-                  : 'calculating...'}
-              </span>
-            </div>
+                {/* Time info */}
+                <div className="text-sm text-base-content/60 flex gap-4">
+                  <span>Elapsed: {formatTime(elapsedSeconds)}</span>
+                  <span>
+                    ETA:{' '}
+                    {estimatedRemainingSeconds != null
+                      ? formatTime(estimatedRemainingSeconds)
+                      : 'calculating...'}
+                  </span>
+                </div>
+              </>
+            )}
+
+            {/* How messages are being transferred (can differ from what was asked for) */}
+            {mode && MODE_LABELS[mode] && (
+              <div className="text-sm text-base-content/60">{MODE_LABELS[mode]}</div>
+            )}
+
+            {/* File in transit (copy mode) */}
+            {fileProgress && (
+              <div className="text-sm text-base-content/80">
+                {fileProgress.phase === 'upload' ? 'Uploading' : 'Downloading'} file: {fileProgress.percent}% of{' '}
+                {fileProgress.sizeMb} MB
+              </div>
+            )}
+
+            <IssueList issues={issues} count={issueCount} />
 
             {/* FloodWait indicator */}
             {isRateLimited && rateLimitWaitSeconds != null && (

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The transfer progress view now shows what the server already reports: that the source chat is being read before the first message is sent (instead of "0 / 0"), how messages are actually being transferred (forwarding, forwarding through a relay group, or copying, which can differ from what was requested), the download and upload progress of the file in hand, and a list of the messages that were skipped or failed with the reason for each. The list stays on the result screen.
+
 ### Changed
 
 - Tailwind CSS 3.4 → 4.3 and daisyUI 4 → 5, which have to move together. Styling is now configured in `src/index.css` and `tailwind.config.ts` is gone. The interface takes on daisyUI 5's look: smaller corner radii, tighter spacing, a darker highlight for the active menu item. daisyUI 5 removed the form classes this app used in 62 places (`form-control`, `label-text`, `input-bordered`, `select-bordered`); they are replaced, and four layout regressions found by comparing screenshots of every screen were fixed (menu item width, the account badges in the sidebar, label spacing in forms, the button in the settings "danger zone"). Browsers older than Safari 16.4, Chrome 111 and Firefox 128 are no longer supported by Tailwind 4.

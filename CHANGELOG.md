@@ -17,8 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Breaking for LAN setups:** `docker-compose.yml` now publishes the app on `127.0.0.1` instead of every interface. Single-user mode has no authentication, so the old default exposed both logged-in Telegram accounts to anyone who could reach the port. If you open the UI from another machine, use an SSH tunnel or set `BIND_ADDR=0.0.0.0` in `.env` (new, documented in `.env.example` and the README). The production overlay is unaffected.
 - CI now runs the full frontend production build (`npm run build`) on pull requests. Before, only `tsc -b` ran there and `vite build` first ran in the Docker job after merge, so a change that broke the bundle could merge with green checks.
 
+### Removed
+
+- The "new account" delay multiplier (and its four settings, `NEW_ACCOUNT_DAYS`, `NEW_ACCOUNT_MULTIPLIER`, `MEDIUM_ACCOUNT_DAYS`, `MEDIUM_ACCOUNT_MULTIPLIER`). It read an account creation date that Telegram's API does not provide, so it never changed a delay; each job only spent one extra request on it.
+
 ### Fixed
 
+- Documentation now matches behaviour: the README no longer calls single-user mode "the default" (an unset `SINGLE_USER_MODE` means multi-user mode, which refuses to start without `SERVER_SECRET`); `CLAUDE.md` states the 2 GB copy limit and no longer lists the removed new-account rule; the runbook and `backup.sh` no longer carry a home-directory path.
 - Live forwarding no longer loses the message that hit a FloodWait. The forwarder waited as Telegram asked and then moved on, without sending the message or counting it as failed. It now sends the message again after the wait; a message that stays rate-limited three times in a row is reported as failed. Stopping live forwarding during such a wait drops the pending message instead of delivering it later.
 - Running outside Docker with a `.env` written from `.env.example` no longer crashes at startup. The settings loader rejected every key it did not know, and the documented file contains keys for docker compose and Caddy (`DOMAIN`, `TLS_MODE`, `APP_TAG`, `PORT`, `BIND_ADDR`). `CORS_ORIGINS` is now a regular setting, so it is also honoured when it comes from `.env` rather than the process environment.
 - The relay group used for forwarding from chats the destination account cannot see is now reused. It was never recorded, so every restart or new browser session created another "TMM Relay" supergroup in the user's account and left the old one behind. The group is remembered per pair of Telegram accounts; one that is no longer reachable is replaced.

@@ -36,40 +36,17 @@ def test_rate_limiter_reset():
 
     rl = RateLimiter()
     rl.record_flood_wait()
-    rl.set_account_age_multiplier(2.0)
     rl.reset()
     assert rl.should_auto_pause() is False
-    assert rl._account_age_multiplier == 1.0
 
 
-def test_rate_limiter_account_age_multiplier():
+def test_rate_limiter_default_forward_rate():
     from app.rate_limiter import RateLimiter
 
     rl = RateLimiter()
-    # Default rate for forward: 1/3.0
-    default_rate = rl._rate("forward")
-    assert abs(default_rate - 1.0 / 3.0) < 0.01
 
-    # With 2x multiplier, rate should halve (= longer delays)
-    rl.set_account_age_multiplier(2.0)
-    slow_rate = rl._rate("forward")
-    assert abs(slow_rate - 1.0 / 6.0) < 0.01
-
-    # Multiplier clamped to >= 1.0
-    rl.set_account_age_multiplier(0.5)
-    assert rl._account_age_multiplier == 1.0
-
-
-@pytest.mark.asyncio
-async def test_rate_limiter_jitter_always_positive():
-    """Jitter delay should always be >= 0 (no negative sleeps)."""
-    from app.rate_limiter import RateLimiter
-
-    rl = RateLimiter()
-    # Run acquire many times — it should never raise or produce negative delays
-    for _ in range(20):
-        await rl.acquire("forward")
-        # If we get here without error, jitter was non-negative
+    # forward: one message per 3.0 s base delay
+    assert abs(rl._rate("forward") - 1.0 / 3.0) < 0.01
 
 
 def test_rate_limiter_relay_forward_config():

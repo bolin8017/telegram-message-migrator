@@ -168,20 +168,33 @@ sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml stop app
 cd /var/backups/tgmigrate/tgmigrate-20260521-030000
 sha256sum -c MANIFEST.sha256
 
+# The restore runs inside the app image, as root, so that `app:app` resolves
+# to the uid/gid the app really runs as (do not hard-code numeric ids).
+IMAGE=ghcr.io/bolin8017/telegram-message-migrator:latest
+
 # Restore DB into the volume
-sudo docker run --rm -v telegram-message-migrator_app_data:/data \
-  -v "$(pwd):/restore" \
-  alpine sh -c 'cp /restore/data.db /data/data.db && chown 100:101 /data/data.db'
+sudo docker run --rm --user root --entrypoint sh \
+  -v telegram-message-migrator_app_data:/data -v "$(pwd):/restore:ro" "$IMAGE" \
+  -c 'cp /restore/data.db /data/data.db && chown app:app /data/data.db'
 
 # Restore sessions/
-sudo docker run --rm -v telegram-message-migrator_app_data:/data \
-  -v "$(pwd):/restore" \
-  alpine sh -c 'cd /data && rm -rf sessions && tar -xzf /restore/sessions.tar.gz && chown -R 100:101 sessions'
+sudo docker run --rm --user root --entrypoint sh \
+  -v telegram-message-migrator_app_data:/data -v "$(pwd):/restore:ro" "$IMAGE" \
+  -c 'cd /data && rm -rf sessions && tar -xzf /restore/sessions.tar.gz && chown -R app:app sessions'
+
+# Check, as the app user, that the restored DB is intact AND writable.
+# Expect: writable ('ok',)   -- "attempt to write a readonly database" means
+# the ownership is wrong; fix it before starting the app.
+sudo docker run --rm --entrypoint python \
+  -v telegram-message-migrator_app_data:/data "$IMAGE" \
+  -c "import sqlite3; c=sqlite3.connect('/data/data.db'); v=c.execute('PRAGMA user_version').fetchone()[0]; c.execute(f'PRAGMA user_version={v}'); c.commit(); print('writable', c.execute('PRAGMA integrity_check').fetchone())"
 
 # Start back up
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 curl -sf https://tgmigrate.com/health
 ```
+
+If `.env` pins `APP_TAG`, use that tag in `IMAGE` instead of `latest`.
 
 Scheduled backups made before the `backup.sh` fix for cron's missing
 `USER` (every scheduled run from 2026-05-24 until that fix reached the VM)

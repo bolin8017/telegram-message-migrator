@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- CI now runs the full frontend production build (`npm run build`) on pull requests. Before, only `tsc -b` ran there and `vite build` first ran in the Docker job after merge, so a change that broke the bundle could merge with green checks.
+
 ### Fixed
 
 - `OPERATIONS.md` restore steps no longer leave the database read-only for the app: restored files were chowned to `100:101` while the container runs as `999:999`, so the first write failed with "attempt to write a readonly database". The steps now set the owner by name inside the app image and end with a check that the database is intact and writable.

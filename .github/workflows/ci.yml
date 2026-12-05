@@ -52,7 +52,8 @@ jobs:
       - run: cd frontend && npm install --no-audit --no-fund
       - name: audit-ci (npm production deps, high+ threshold)
         run: cd frontend && npx --yes audit-ci@^7 --high --skip-dev
-      - run: cd frontend && npx tsc -b
+      - name: Build (tsc -b && vite build, same as the Docker image)
+        run: cd frontend && npm run build
       - run: cd frontend && npm test
 
   docker:

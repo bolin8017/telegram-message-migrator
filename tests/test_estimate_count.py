@@ -191,6 +191,7 @@ async def test_estimate_reports_the_pace_a_transfer_will_run_at(history_app):
     assert pace["daily_cap"] == 1500
     assert pace["seconds_per_message"] == {"forward": 4.5, "copy": 4.95}
     assert pace["session_days"] is None  # single-user: no session to expire
+    assert pace["max_messages"] is None  # single-user: no limit per job
 
 
 def test_pace_tells_a_hosted_user_how_long_an_unused_session_lasts(monkeypatch):
@@ -199,3 +200,12 @@ def test_pace_tells_a_hosted_user_how_long_an_unused_session_lasts(monkeypatch):
     monkeypatch.setenv("SINGLE_USER_MODE", "false")
 
     assert _pace()["session_days"] == 7
+
+
+def test_pace_carries_the_per_job_limit_of_a_hosted_instance(monkeypatch):
+    from app.routes.transfer import _pace
+
+    monkeypatch.setenv("SINGLE_USER_MODE", "false")
+    monkeypatch.setenv("MAX_MESSAGES_PER_JOB", "50000")
+
+    assert _pace()["max_messages"] == 50000

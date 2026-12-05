@@ -271,6 +271,8 @@ def _pace() -> dict:
         "daily_cap": settings.daily_message_cap,
         # A hosted session ends this many days after its last request, and its job with it.
         "session_days": None if settings.single_user_mode else settings.session_expiry_days,
+        # A hosted job stops after this many messages (the engine's max_messages).
+        "max_messages": None if settings.single_user_mode else settings.max_messages_per_job,
         "seconds_per_message": {
             "forward": round(average_seconds_per_message("forward"), 2),
             # Copy speed depends on how many messages carry files; this is the text-only pace.

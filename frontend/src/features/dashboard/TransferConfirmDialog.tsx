@@ -76,7 +76,7 @@ export default function TransferConfirmDialog({
             </p>
           )}
           {s.estimateCount != null && s.estimatePace && (
-            <p>{describeTransferDuration(s.estimateCount, s.mode, s.estimatePace)}</p>
+            <p>{describeTransferDuration(s.estimateCount, s.mode, s.estimatePace, s.estimateCapped)}</p>
           )}
         </div>
 

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { getAuthStatus } from '../api/auth';
 import { useAuthStore } from '../stores/authStore';

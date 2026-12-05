@@ -22,31 +22,36 @@ export default function ChatSelectModal({
 
   useEffect(() => {
     if (open) {
-      setPendingChat(null);
       dialogRef.current?.showModal();
     } else {
       dialogRef.current?.close();
     }
   }, [open]);
 
+  /** Every way out of the dialog forgets the unconfirmed pick, so it opens clean next time. */
+  function close() {
+    setPendingChat(null);
+    onClose();
+  }
+
   function handleConfirm() {
     if (pendingChat) {
       onSelect(pendingChat);
     }
-    onClose();
+    close();
   }
 
   return (
     <dialog
       ref={dialogRef}
       className="modal modal-bottom sm:modal-middle"
-      onClose={onClose}
+      onClose={close}
     >
       <div className="modal-box h-[70vh] sm:h-[70vh] max-w-2xl flex flex-col p-0">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-base-300">
           <h3 className="font-bold text-lg">Select Source Chat</h3>
-          <button type="button" className="btn btn-ghost btn-sm btn-circle" onClick={onClose}>
+          <button type="button" className="btn btn-ghost btn-sm btn-circle" onClick={close}>
             ✕
           </button>
         </div>
@@ -66,7 +71,7 @@ export default function ChatSelectModal({
             {pendingChat ? pendingChat.title : 'No chat selected'}
           </span>
           <div className="flex gap-2">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={close}>
               Cancel
             </button>
             <button

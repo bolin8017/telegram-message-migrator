@@ -70,6 +70,7 @@ export default function ChatList({
   const chats = data?.pages.flatMap((p) => p.chats) ?? [];
 
   const parentRef = useRef<HTMLDivElement>(null);
+  // eslint-disable-next-line react-hooks/incompatible-library -- only relevant to React Compiler's automatic memoization, which this project does not use
   const virtualizer = useVirtualizer({
     count: chats.length,
     getScrollElement: () => parentRef.current,

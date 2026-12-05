@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
+A correctness and security release. It follows a full review of the code (`docs/reviews/2026-12-05-comprehensive-review.md`). The findings of that review, and the security findings reported alongside it, are addressed here, with one exception: a lock file for Python dependencies and the open dependency updates (ops-5) follow in the next release.
+
+Upgrade notes:
+
+- **Security:** read the "Security" section if your copy is reachable by other people or runs in multi-user mode.
+- **Docker self-hosters:** the app is no longer reachable from other machines by default. See the first entry under "Changed".
+- **Database:** the schema is upgraded automatically at startup (to version 4). Take a backup first; an older image refuses to start on the upgraded database (see `OPERATIONS.md`, "Rolling back").
+- **Production deploys:** run the `caddy reload` step now listed in `OPERATIONS.md`, or use `scripts/deploy.sh`.
+- **Multi-user instances:** server-side `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` are no longer used; each user logs in with the credentials they enter.
+
 ### Added
 
 - Login form: "Resend code", "Use a different number" and (2FA step) "Start over" buttons, and a link back to the API credentials step in the multi-user wizard. Before, the only way to correct a mistyped phone number or get another code was to reload the page.
@@ -13,10 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Breaking for LAN setups:** `docker-compose.yml` now publishes the app on `127.0.0.1` instead of every interface. Single-user mode has no authentication, so the old default exposed both logged-in Telegram accounts to anyone who could reach the port. If you open the UI from another machine, use an SSH tunnel or set `BIND_ADDR=0.0.0.0` in `.env` (new, documented in `.env.example` and the README). The production overlay is unaffected.
 - The frontend is now linted. `npm run lint` called ESLint, which was neither installed nor configured, so the command had never run. ESLint is set up with the typescript-eslint and React hooks rule sets, runs in CI with warnings treated as errors, and the seven problems it found are fixed (refs written during render in the SSE hook and the FloodWait timer, a state reset inside an effect in the chat picker).
 - CI and the Docker image install frontend dependencies with `npm ci`, so they use exactly the versions in `package-lock.json`. CI also runs the backend tests on Python 3.11, the oldest version `pyproject.toml` declares, next to 3.12.
 - Multi-user sessions now end `SESSION_EXPIRY_DAYS` after the last request instead of that long after creation: activity is written to the session row, and the cookie is renewed on each visit. Before, a session (and any live forwarding it ran) was cut off seven days after setup no matter how recently it was used. Sessions that never complete a Telegram login are removed after one hour without a request.
-- **Breaking for LAN setups:** `docker-compose.yml` now publishes the app on `127.0.0.1` instead of every interface. Single-user mode has no authentication, so the old default exposed both logged-in Telegram accounts to anyone who could reach the port. If you open the UI from another machine, use an SSH tunnel or set `BIND_ADDR=0.0.0.0` in `.env` (new, documented in `.env.example` and the README). The production overlay is unaffected.
 - CI now runs the full frontend production build (`npm run build`) on pull requests. Before, only `tsc -b` ran there and `vite build` first ran in the Docker job after merge, so a change that broke the bundle could merge with green checks.
 
 ### Removed
@@ -50,19 +62,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Copy mode no longer turns a text message with a link preview into a photo post: the preview image was downloaded and re-uploaded with the text as caption. The text is sent as text and Telegram rebuilds the preview.
 - Login form: errors now show the server's own message. A fixed "Invalid phone number" was shown for every validation error, including rejected API credentials, and a rate limit without a wait time appeared as "Unknown error".
 - Multi-user mode: login now uses the Telegram API credentials each user enters in the credentials step, as the README describes. The login steps were building their client from the server's `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` instead, so on a server without those variables (the documented multi-user setup) "send code" answered 500 and nobody could log in. Rejected credentials are reported as such instead of as an invalid phone number.
-- Login state is now tied to the caller's session instead of a global table keyed by a `pending_token` cookie. A login step requires the session from the credentials step, asking for a code again replaces the login in progress (so resending, or correcting the phone number, works), and an abandoned login no longer blocks that phone number. In single-user mode it used to block it until the process restarted.
 - Logging an account out now also removes its stored session from the multi-user session row, so a later restart restores the other account instead of discarding the whole browser session.
-- Deploys now make Caddy load the Caddyfile that was just pulled. `docker compose up -d` leaves a running Caddy untouched when only the Caddyfile changed, and the single-file bind mount kept the old file even across `caddy reload`, so a proxy config change could silently not take effect while the new app image was already running. The production overlay now mounts the `caddy/` directory, and `scripts/deploy.sh` and the runbook reload Caddy after `up -d`.
 - Multi-user mode: a session with both accounts logged in can now be restored after a restart. The session row was re-keyed to the Telegram id of whichever account logged in last, which left the first account's stored session encrypted under a key the row could no longer derive. Each row now has a `key_id` fixed at creation (schema migration 2; existing rows keep decrypting), and credentials are no longer re-encrypted at login.
 - `MAX_SESSIONS_PER_USER` now takes effect. It was checked in memory before the Telegram account was known, so it never triggered. The limit is applied when account A logs in: the newest login succeeds and that account's least recently active session is ended.
-- The calendar's message-date cache is now keyed by the Telegram account that read the dates instead of the slot name (`account_a` / `account_b`). The old key could return dates cached for a different account's chat with the same id. Cached dates are removed when the account logs out, when a user deletes their data and, in multi-user mode, once older than the session lifetime; rows written under the old key are dropped at startup. The README now states what the cache holds.
-- Multi-user mode: a full session registry no longer turns new visitors away while idle sessions hold the slots. The least recently active session that is not running a transfer or live forwarding is unloaded from memory and restored from the database on its next request; only when every session in memory is busy does the server answer 503. A refused setup no longer leaves a row in the database, and a session restored at capacity gets 503 instead of being treated as logged out.
-- Production stack: the app now sees each visitor's own address instead of the Caddy container's. uvicorn only trusts forwarded headers from loopback by default, so behind Caddy every request appeared to come from one address and all visitors shared the same rate-limit buckets (for example 3 login codes per 10 minutes for the whole site). `docker-compose.prod.yml` now sets `FORWARDED_ALLOW_IPS`, and the Caddyfile overwrites `X-Forwarded-For` with the client address Caddy resolved, so the value cannot be supplied by the visitor.
 - Multi-user mode: a restart no longer logs users out of the routes they actually use. Chats, transfers, live forwarding and `/api/auth/status` only looked in the in-memory registry, so after every deploy a valid cookie got "not logged in" and the session stored in SQLite was never read. All routes now resolve the caller through one dependency that rebuilds the session from the database, including its transfer engine and live forwarder, and concurrent requests rebuild it once. Sessions with both accounts logged in still need the encryption-key fix that follows.
-- Multi-user mode: pause, resume, cancel, status and the progress stream now apply the same session binding check as the other routes.
 - `OPERATIONS.md` restore steps no longer leave the database read-only for the app: restored files were chowned to `100:101` while the container runs as `999:999`, so the first write failed with "attempt to write a readonly database". The steps now set the owner by name inside the app image and end with a check that the database is intact and writable.
 - `scripts/backup.sh` no longer aborts under cron, where `USER` is unset: scheduled runs now finish and write `sessions.tar.gz`, `MANIFEST.sha256` and prune old backups. `OPERATIONS.md` documents the actual cron file (`/etc/cron.d/tgmigrate-backup`) and how to verify older backups that have no MANIFEST.
 - Rolling back now works: `docker-compose.yml` takes the image tag from `APP_TAG` (default `latest`), and `OPERATIONS.md` pins a `sha-<commit>` tag in `.env` instead of retagging `:latest` locally, which `pull_policy: always` silently undid on the next `up -d`.
+
+### Security
+
+Upgrade if you run a self-hosted copy that other people can reach, or a multi-user instance.
+
+- Self-hosted Docker setups published the app on every network interface, and single-user mode has no login of its own. The app is now published on `127.0.0.1` unless `BIND_ADDR` says otherwise (see "Changed").
+- Login state is now tied to the caller's session instead of a global table keyed by a `pending_token` cookie. A login step requires the session from the credentials step, asking for a code again replaces the login in progress (so resending, or correcting the phone number, works), and an abandoned login no longer blocks that phone number. In single-user mode it used to block it until the process restarted.
+- Deploys now make Caddy load the Caddyfile that was just pulled. `docker compose up -d` leaves a running Caddy untouched when only the Caddyfile changed, and the single-file bind mount kept the old file even across `caddy reload`, so a proxy config change could silently not take effect while the new app image was already running. The production overlay now mounts the `caddy/` directory, and `scripts/deploy.sh` and the runbook reload Caddy after `up -d`.
+- The calendar's message-date cache is now keyed by the Telegram account that read the dates instead of the slot name (`account_a` / `account_b`). The old key could return dates cached for a different account's chat with the same id. Cached dates are removed when the account logs out, when a user deletes their data and, in multi-user mode, once older than the session lifetime; rows written under the old key are dropped at startup. The README now states what the cache holds.
+- Multi-user mode: a full session registry no longer turns new visitors away while idle sessions hold the slots. The least recently active session that is not running a transfer or live forwarding is unloaded from memory and restored from the database on its next request; only when every session in memory is busy does the server answer 503. A refused setup no longer leaves a row in the database, and a session restored at capacity gets 503 instead of being treated as logged out.
+- Production stack: the app now sees each visitor's own address instead of the Caddy container's. uvicorn only trusts forwarded headers from loopback by default, so behind Caddy every request appeared to come from one address and all visitors shared the same rate-limit buckets (for example 3 login codes per 10 minutes for the whole site). `docker-compose.prod.yml` now sets `FORWARDED_ALLOW_IPS`, and the Caddyfile overwrites `X-Forwarded-For` with the client address Caddy resolved, so the value cannot be supplied by the visitor.
+- Multi-user mode: pause, resume, cancel, status and the progress stream now apply the same session binding check as the other routes.
 
 ## [0.3.0] - 2026-05-21
 

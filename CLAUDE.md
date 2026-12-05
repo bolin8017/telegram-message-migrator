@@ -106,6 +106,7 @@ telegram-message-migrator/
 - Route modules in `app/routes/` — one file per domain (auth, chats, transfer)
 - Single uvicorn worker only (Telethon `.session` files are not thread-safe)
 - Lint with `ruff`, format with `ruff format`
+- Schema changes: append a list of statements to `_MIGRATIONS` in `app/database.py` (applied in order, tracked by `PRAGMA user_version`); never edit or reorder a migration that has shipped
 
 ### Frontend
 

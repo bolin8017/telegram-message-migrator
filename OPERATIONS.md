@@ -81,8 +81,13 @@ This needs a `docker-compose.yml` that has `${APP_TAG:-latest}`. Check with
 `grep APP_TAG docker-compose.yml` on the VM, and `git pull --ff-only` first
 if it is missing.
 
-For schema-affecting changes, restore the DB from a backup before rolling
-forward again.
+The database records its schema version (`PRAGMA user_version`) and the app
+upgrades it on startup. An image older than the database refuses to start
+with `SchemaVersionError: Database schema version N is newer than this build
+supports`. So when rolling back across a schema change, restore the DB from a
+backup taken before the upgrade (see "Restore" below), then start the pinned
+image. Take a backup before any deploy whose changelog mentions a schema
+change.
 
 ---
 

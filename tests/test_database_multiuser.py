@@ -60,15 +60,6 @@ async def test_multi_user_creates_user_sessions_table(multi_user_db_path):
     assert "user_sessions" in tables
 
 
-async def test_multi_user_does_not_create_transfers_table(multi_user_db_path):
-    from app.database import init_db
-
-    await init_db()
-    tables = await _get_table_names(multi_user_db_path)
-    assert "transfers" not in tables
-    assert "messages" not in tables
-
-
 async def test_single_user_creates_transfers_table(single_user_db_path):
     from app.database import init_db
 
@@ -76,14 +67,6 @@ async def test_single_user_creates_transfers_table(single_user_db_path):
     tables = await _get_table_names(single_user_db_path)
     assert "transfers" in tables
     assert "messages" in tables
-
-
-async def test_single_user_does_not_create_user_sessions_table(single_user_db_path):
-    from app.database import init_db
-
-    await init_db()
-    tables = await _get_table_names(single_user_db_path)
-    assert "user_sessions" not in tables
 
 
 # --- PRAGMA secure_delete tests ---

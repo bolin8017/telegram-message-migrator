@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -17,6 +19,22 @@ def opposite_account(account: AccountKey) -> AccountKey:
     return "account_b" if account == "account_a" else "account_a"
 
 
+LOGIN_TTL_SECONDS = 15 * 60  # how long a requested login code can still be submitted
+
+
+@dataclass
+class PendingLogin:
+    """A login between "code requested" and "signed in" for one account slot."""
+
+    phone: str
+    phone_code_hash: str  # never leaves the server
+    created_at: float = field(default_factory=time.time)
+
+    @property
+    def expired(self) -> bool:
+        return time.time() - self.created_at > LOGIN_TTL_SECONDS
+
+
 class SessionManager:
     """Manages two independent Telethon client sessions."""
 
@@ -29,6 +47,20 @@ class SessionManager:
         self._relay_entity_a = None
         self._relay_entity_b = None
         self._relay_lock = asyncio.Lock()
+        self._pending_logins: dict[AccountKey, PendingLogin] = {}
+
+    # ── Login in progress ─────────────────────────────
+
+    def start_login(self, account: AccountKey, phone: str, phone_code_hash: str) -> None:
+        """Remember a requested code; replaces any login in progress for the slot."""
+        self._pending_logins[account] = PendingLogin(phone=phone, phone_code_hash=phone_code_hash)
+
+    def pending_login(self, account: AccountKey) -> PendingLogin | None:
+        """The login in progress for the slot (expired or not), if any."""
+        return self._pending_logins.get(account)
+
+    def finish_login(self, account: AccountKey) -> None:
+        self._pending_logins.pop(account, None)
 
     def _create_client(self, account: AccountKey, session_string: str | None = None) -> TelegramClient:
         from .config import get_settings
@@ -60,10 +92,6 @@ class SessionManager:
             self._clients[account] = self._create_client(account, session_string)
         return self._clients[account]
 
-    def set_client(self, account: AccountKey, client: TelegramClient) -> None:
-        """Register an authenticated client for the given account."""
-        self._clients[account] = client
-
     @property
     def relay_group_id(self) -> int | None:
         """The Telegram group ID used for relay forwarding, or None."""
@@ -86,6 +114,17 @@ class SessionManager:
         if not client.is_connected():
             await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         return await client.is_user_authorized()
+
+    async def logout(self, account: AccountKey) -> None:
+        """Log the account out of Telegram and forget its client.
+
+        The next login for the slot starts from a fresh client rather than
+        reusing one whose session Telethon has just deleted.
+        """
+        self._pending_logins.pop(account, None)
+        client = self._clients.pop(account, None)
+        if client is not None:
+            await client.log_out()
 
     async def get_account_id(self, account: AccountKey) -> int | None:
         """Telegram user id of the logged-in account, or None if not logged in.
@@ -121,6 +160,7 @@ class SessionManager:
             if client.is_connected():
                 await client.disconnect()
         self._clients.clear()
+        self._pending_logins.clear()
 
     async def ensure_relay_group(self, db=None, user_token: str | None = None):
         """Return (relay_entity_a, relay_entity_b), creating the group if needed."""

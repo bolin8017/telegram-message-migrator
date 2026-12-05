@@ -18,7 +18,7 @@ import app.user_context as uc
 from app.routes import auth, chats, live, transfer
 from app.routes import setup as setup_routes
 from app.routes import user as user_routes
-from app.routes.auth import _pending_auths, limiter
+from app.routes.auth import limiter
 from app.telegram_client import SessionManager
 
 from .conftest import TEST_API_HASH, TEST_API_ID, TEST_SERVER_SECRET
@@ -28,10 +28,8 @@ UA = "Browser/1.0"
 
 @pytest.fixture(autouse=True)
 def clean_auth_state():
-    _pending_auths.clear()
     limiter._storage.reset()
     yield
-    _pending_auths.clear()
     limiter._storage.reset()
 
 
@@ -54,7 +52,7 @@ async def multi_app(tmp_path, monkeypatch):
     return application
 
 
-def _telegram_client(user_id: int = 111) -> MagicMock:
+def _telegram_client(user_id: int = 111, *, authorized: bool = False) -> MagicMock:
     client = MagicMock()
     client.is_connected = MagicMock(return_value=True)
     client.connect = AsyncMock()
@@ -62,10 +60,16 @@ def _telegram_client(user_id: int = 111) -> MagicMock:
     sent = MagicMock()
     sent.phone_code_hash = "hash"
     client.send_code_request = AsyncMock(return_value=sent)
-    client.sign_in = AsyncMock()
-    client.is_user_authorized = AsyncMock(return_value=True)
+    state = {"authorized": authorized}
+
+    async def sign_in(*args, **kwargs):
+        state["authorized"] = True
+
+    client.sign_in = AsyncMock(side_effect=sign_in)
+    client.is_user_authorized = AsyncMock(side_effect=lambda: state["authorized"])
     me = MagicMock()
     me.id = user_id
+    me.user_id = user_id  # what get_me(input_peer=True) exposes
     me.phone = "15550001"
     me.first_name = "Ada"
     me.last_name = ""
@@ -98,10 +102,16 @@ def _simulate_restart() -> None:
 
 @pytest.fixture
 def telegram(monkeypatch):
-    """Route every SessionManager client lookup to one mocked Telegram client."""
-    client = _telegram_client()
-    monkeypatch.setattr(SessionManager, "get_client", lambda self, account, session_string=None: client)
-    return client
+    """Mock the Telegram clients SessionManagers create.
+
+    A client created from a stored session string is already logged in, a
+    fresh one becomes logged in when it signs in.
+    """
+
+    def create_client(self, account, session_string=None):
+        return _telegram_client(authorized=session_string is not None)
+
+    monkeypatch.setattr(SessionManager, "_create_client", create_client)
 
 
 async def test_routes_rebuild_the_context_after_a_restart(multi_app, telegram):

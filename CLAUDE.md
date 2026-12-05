@@ -5,7 +5,7 @@ Tool for migrating messages between two Telegram accounts. Hosted at <https://tg
 ## Architecture
 
 - **Backend**: FastAPI, Telethon (MTProto) — single process on port 8000
-- **Frontend**: React 18 SPA (Vite, TypeScript, DaisyUI/Tailwind, Zustand, React Query) — dev on port 5173, production built to `app/static/dist/`
+- **Frontend**: React 19 SPA (Vite, TypeScript, DaisyUI/Tailwind, Zustand, React Query) — dev on port 5173, production built to `app/static/dist/`
 - **Database**: SQLite (aiosqlite) for checkpoints, transfer job history, and multi-user session storage
 - **Communication**: REST for CRUD, SSE for real-time transfer progress
 
@@ -113,7 +113,7 @@ telegram-message-migrator/
 
 ### Frontend
 
-- React 18 with TypeScript strict mode
+- React 19 with TypeScript strict mode
 - State: Zustand for global state, React Query for server state
 - Styling: Tailwind CSS + DaisyUI component library
 - Routing: React Router v7 (declarative `BrowserRouter` API, imported from `react-router`)

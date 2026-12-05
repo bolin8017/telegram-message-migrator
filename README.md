@@ -102,7 +102,7 @@ Run backend and frontend in separate terminals during development.
 | Layer | Technologies |
 |-------|-------------|
 | **Backend** | Python 3.11+, FastAPI, Telethon (MTProto), SQLite (aiosqlite) |
-| **Frontend** | React 18, Vite, TypeScript, DaisyUI / Tailwind CSS, Zustand, React Query |
+| **Frontend** | React 19, Vite, TypeScript, DaisyUI / Tailwind CSS, Zustand, React Query |
 | **Infrastructure** | Docker (multi-stage build), Caddy (auto-HTTPS), GitHub Actions (CI/CD to GHCR) |
 
 ## Security

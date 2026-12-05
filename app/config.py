@@ -7,7 +7,8 @@ class Settings(BaseSettings):
     # Operating mode
     single_user_mode: bool = False
 
-    # Telegram API (required in single-user mode, optional in multi-user)
+    # Telegram API credentials: required in single-user mode. Not used in
+    # multi-user mode, where each user submits their own.
     telegram_api_id: int | None = None
     telegram_api_hash: str | None = None
 

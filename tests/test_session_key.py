@@ -18,7 +18,7 @@ import app.user_context as uc
 from app.middleware import hash_token
 from app.routes import auth, transfer
 from app.routes import setup as setup_routes
-from app.routes.auth import _pending_auths, limiter
+from app.routes.auth import limiter
 from app.telegram_client import SessionManager
 
 from .conftest import TEST_API_HASH, TEST_API_ID, TEST_SERVER_SECRET
@@ -29,12 +29,10 @@ ACCOUNT_B_ID = 222
 
 @pytest.fixture(autouse=True)
 def clean_auth_state():
-    _pending_auths.clear()
     limiter._storage.reset()
     limiter.enabled = False
     yield
     limiter.enabled = True
-    _pending_auths.clear()
     limiter._storage.reset()
 
 
@@ -58,7 +56,7 @@ async def multi_app(tmp_path, monkeypatch):
     return application
 
 
-def _telegram_client(user_id: int, session_string: str) -> MagicMock:
+def _telegram_client(user_id: int, session_string: str, *, authorized: bool) -> MagicMock:
     client = MagicMock()
     client.is_connected = MagicMock(return_value=True)
     client.connect = AsyncMock()
@@ -66,10 +64,20 @@ def _telegram_client(user_id: int, session_string: str) -> MagicMock:
     sent = MagicMock()
     sent.phone_code_hash = "hash"
     client.send_code_request = AsyncMock(return_value=sent)
-    client.sign_in = AsyncMock()
-    client.is_user_authorized = AsyncMock(return_value=True)
+    state = {"authorized": authorized}
+
+    async def sign_in(*args, **kwargs):
+        state["authorized"] = True
+
+    async def log_out():
+        state["authorized"] = False
+
+    client.sign_in = AsyncMock(side_effect=sign_in)
+    client.log_out = AsyncMock(side_effect=log_out)
+    client.is_user_authorized = AsyncMock(side_effect=lambda: state["authorized"])
     me = MagicMock()
     me.id = user_id
+    me.user_id = user_id  # what get_me(input_peer=True) exposes
     me.phone = str(user_id)
     me.first_name = f"User{user_id}"
     me.last_name = ""
@@ -81,19 +89,21 @@ def _telegram_client(user_id: int, session_string: str) -> MagicMock:
 
 @pytest.fixture
 def telegram(monkeypatch):
-    """Mock Telegram: one client per account slot; records restored session strings."""
-    clients = {
-        "account_a": _telegram_client(ACCOUNT_A_ID, "SESSION-OF-A"),
-        "account_b": _telegram_client(ACCOUNT_B_ID, "SESSION-OF-B"),
-    }
+    """Mock Telegram clients; records the session strings sessions are restored from.
+
+    A client created from a stored session string is already logged in, a
+    fresh one becomes logged in when it signs in.
+    """
+    identities = {"account_a": (ACCOUNT_A_ID, "SESSION-OF-A"), "account_b": (ACCOUNT_B_ID, "SESSION-OF-B")}
     restored: dict[str, str | None] = {}
 
-    def get_client(self, account, session_string=None):
+    def create_client(self, account, session_string=None):
         if session_string is not None:
             restored[account] = session_string
-        return clients[account]
+        user_id, fresh_session = identities[account]
+        return _telegram_client(user_id, fresh_session, authorized=session_string is not None)
 
-    monkeypatch.setattr(SessionManager, "get_client", get_client)
+    monkeypatch.setattr(SessionManager, "_create_client", create_client)
     return restored
 
 
@@ -210,7 +220,20 @@ async def test_logging_in_again_in_the_same_session_ends_no_other_session(multi_
             tokens.append(await _onboard(http, accounts=("account_a",)))
     async with _http(multi_app) as http:
         tokens.append(await _onboard(http, accounts=("account_a",)))
+        await http.post("/api/auth/logout/account_a")
 
         await _login(http, "account_a", "+15559999")
 
     assert {hash_token(t) for t in tokens} == set(await _rows(multi_app))
+
+
+async def test_logging_out_one_account_keeps_the_other_restorable(multi_app, telegram):
+    async with _http(multi_app) as http:
+        await _onboard(http)
+        await http.post("/api/auth/logout/account_a")
+        _simulate_restart()
+
+        status = await http.get("/api/auth/status")
+
+    assert status.json()["account_a"] is None
+    assert status.json()["account_b"]["name"] == f"User{ACCOUNT_B_ID}"

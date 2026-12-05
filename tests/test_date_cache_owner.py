@@ -63,6 +63,7 @@ def _session(token: str, telegram_ids: dict[str, int], days: list[int]) -> uc.Us
     sm.get_client = MagicMock(return_value=client)
     sm.get_account_id = AsyncMock(side_effect=lambda account: telegram_ids.get(account))
     sm.disconnect_all = AsyncMock()
+    sm.logout = AsyncMock()
     sm.delete_relay_group = AsyncMock()
     sm.relay_group_id = None
 

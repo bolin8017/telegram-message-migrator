@@ -2,7 +2,6 @@ import asyncio
 import logging
 import logging.handlers
 import os
-import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -112,27 +111,11 @@ async def cleanup_sessions(settings) -> None:
 
 
 async def _cleanup_loop(settings) -> None:
-    """Background task: expire inactive sessions, clean up pending auths."""
-    from .routes.auth import _pending_auths
-
+    """Background task: expire inactive multi-user sessions."""
     while True:
         try:
             await asyncio.sleep(60)  # run every 60 seconds
-
-            now = time.time()
-
-            # Clean expired pending auths (>15 min)
-            expired_tokens = [tok for tok, pa in _pending_auths.items() if now - pa.created_at > 900]
-            for tok in expired_tokens:
-                pa = _pending_auths.pop(tok, None)
-                if pa and pa.client and pa.client.is_connected():
-                    try:
-                        await pa.client.disconnect()
-                    except Exception:
-                        logging.getLogger(__name__).debug("Failed to disconnect pending auth client", exc_info=True)
-
             await cleanup_sessions(settings)
-
         except asyncio.CancelledError:
             raise
         except Exception:

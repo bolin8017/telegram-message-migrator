@@ -406,6 +406,17 @@ async def update_session_data(
     await db.commit()
 
 
+async def clear_session_account(db: aiosqlite.Connection, session_token_hash: str, account: str) -> None:
+    """Forget the stored Telegram session of one account slot (after logout)."""
+    column = {"account_a": "encrypted_session_a", "account_b": "encrypted_session_b"}[account]
+    # column comes from the literal mapping above; the value uses a ? placeholder.
+    await db.execute(
+        f"UPDATE user_sessions SET {column} = NULL WHERE session_token_hash = ?",  # nosec B608
+        (session_token_hash,),
+    )
+    await db.commit()
+
+
 async def delete_user_session(db: aiosqlite.Connection, session_token_hash: str) -> None:
     await db.execute(
         "DELETE FROM user_sessions WHERE session_token_hash = ?",

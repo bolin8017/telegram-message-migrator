@@ -1,19 +1,16 @@
 """Auth routes — JSON API for Telegram login flow.
 
-Supports both SINGLE_USER_MODE (global SessionManager on app.state) and
-multi-user mode (per-user contexts via pending_token during auth).
+Every step runs against the caller's own SessionManager, resolved through
+``get_user_context`` in both operating modes.
 """
 
 import logging
-import secrets
-import time
-from dataclasses import dataclass
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-from telethon import TelegramClient, errors
+from telethon import errors
 
 from ..config import get_settings
 from ..middleware import get_user_context, set_session_cookie
@@ -34,41 +31,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 limiter = Limiter(key_func=get_remote_address)
 
 
-# ── Pending auth state (server-side phone_code_hash storage) ──────────
-
-
-@dataclass
-class PendingAuth:
-    """Temporary state held between send-code and submit-code steps."""
-
-    phone: str
-    phone_code_hash: str
-    client: TelegramClient
-    account: AccountKey
-    created_at: float
-
-
-# pending_token → PendingAuth
-# Entries have a 15-minute TTL; expired entries cleaned by _cleanup_loop (main.py).
-_pending_auths: dict[str, PendingAuth] = {}
-
-_PENDING_TTL_SECONDS = 15 * 60  # 15 minutes
-
-
-# ── Helper: resolve SessionManager based on mode ─────────────────────
-
-
-def _get_session_manager(request: Request) -> SessionManager | None:
-    """Return the appropriate SessionManager based on operating mode.
-
-    In SINGLE_USER_MODE the global SessionManager lives on app.state.
-    In multi-user mode returns None — callers use the pending auth client
-    directly (the user may not have a UserContext yet during auth).
-    """
-    s = get_settings()
-    if s.single_user_mode:
-        return request.app.state.session_manager
-    return None
+# ── Helpers: resolve the caller ───────────────────────────────────────
 
 
 async def _optional_context(request: Request) -> UserContext | None:
@@ -87,45 +50,27 @@ async def _optional_session_manager(request: Request) -> SessionManager | None:
     return ctx.session_manager if ctx else None
 
 
-# ── Session upgrade after successful login (multi-user) ───────────────
+# ── Persisting a completed login (multi-user) ─────────────────────────
 
 
-async def _upgrade_session_after_login(
-    request: Request,
-    client: TelegramClient,
-    account: AccountKey,
-) -> None:
-    """Persist a freshly logged-in account into the caller's session.
+async def _persist_login(request: Request, ctx: UserContext, account: AccountKey) -> None:
+    """Store a freshly logged-in account in the caller's session row.
 
     1. Encrypt the account's StringSession with the session's own key (derived
        from ``key_id``, fixed at setup) and store it in the session row.
     2. For account A, record its Telegram id as the row's ``user_id`` and apply
        the per-user session limit.
-    3. Attach the client, engine and live forwarder to the in-memory context.
+    3. Give the context its engine and live forwarder.
     """
     from ..crypto import derive_key, encrypt
     from ..database import get_db, set_session_user_id, update_session_data
     from ..middleware import attach_runtime, hash_token
-    from ..user_context import get_context
 
     s = get_settings()
+    sm = ctx.session_manager
+    token_hash = hash_token(ctx.session_token)
 
-    # Look up existing UserContext from the session_id cookie
-    session_token = request.cookies.get("session_id")
-    if not session_token:
-        logger.warning("No session_id cookie found after login — skipping session upgrade")
-        return
-
-    ctx = get_context(session_token)
-    if ctx is None:
-        logger.warning("No UserContext found for session — skipping session upgrade")
-        return
-
-    me = await client.get_me()
-    token_hash = hash_token(session_token)
-
-    # Encrypt the authenticated StringSession with the session's own key.
-    session_str = client.session.save() if hasattr(client.session, "save") else None
+    session_str = sm.get_session_string(account)
     encrypted_session = None
     if session_str:
         encrypted_session = encrypt(session_str.encode(), derive_key(s.server_secret, ctx.key_id))
@@ -134,26 +79,15 @@ async def _upgrade_session_after_login(
     try:
         await update_session_data(db, token_hash, **{f"encrypted_session_{account[-1]}": encrypted_session})
         if account == "account_a":
-            await _end_surplus_sessions(db, me.id, keep=s.max_sessions_per_user - 1, current=token_hash)
-            await set_session_user_id(db, token_hash, me.id)
-            ctx.user_id = me.id
+            account_id = await sm.get_account_id(account)
+            await _end_surplus_sessions(db, account_id, keep=s.max_sessions_per_user - 1, current=token_hash)
+            await set_session_user_id(db, token_hash, account_id)
+            ctx.user_id = account_id
     finally:
         await db.close()
 
-    # Attach the client's SessionManager to the context if it doesn't
-    # already have one with this account connected
-    if ctx.session_manager is not None:
-        sm = ctx.session_manager
-        # Register the authenticated client in the SessionManager
-        sm.set_client(account, client)
-    else:
-        sm = SessionManager(api_id=ctx.api_id, api_hash=ctx.api_hash)
-        sm.set_client(account, client)
-        ctx.session_manager = sm
-
     attach_runtime(ctx, request.app)
-
-    logger.info("Session upgraded for user %d (account %s)", ctx.user_id, account)
+    logger.info("Login stored for user %d (account %s)", ctx.user_id, account)
 
 
 async def _end_surplus_sessions(db, user_id: int, keep: int, current: str) -> None:
@@ -210,237 +144,166 @@ async def get_auth_status(request: Request, response: Response):
     return AuthStatusResponse(**result, has_credentials=sm is not None)
 
 
+async def _login_session_manager(request: Request) -> tuple[UserContext, SessionManager]:
+    """The caller's context and SessionManager for a login step.
+
+    In multi-user mode this requires the session created by the credentials
+    step, so the Telegram client is built from the caller's own API
+    credentials and a login can never be started anonymously.
+    """
+    ctx = await get_user_context(request)
+    if ctx.session_manager is None:
+        raise HTTPException(status_code=400, detail="Session incomplete. Please enter your API credentials first.")
+    return ctx, ctx.session_manager
+
+
+def _require_pending_login(sm: SessionManager, account: AccountKey):
+    pending = sm.pending_login(account)
+    if pending is None:
+        raise HTTPException(status_code=400, detail="No login in progress. Please request a code first.")
+    if pending.expired:
+        sm.finish_login(account)
+        raise HTTPException(status_code=400, detail="Login expired. Please request a new code.")
+    return pending
+
+
+def _flood_wait_response(exc: errors.FloodWaitError) -> JSONResponse:
+    return JSONResponse({"detail": "Rate limited", "wait_seconds": exc.seconds}, status_code=429)
+
+
 @router.post("/send-code/{account}")
 @limiter.limit("3/10minutes")
 async def send_code(request: Request, account: AccountKey, body: SendCodeRequest):
     """Send a verification code to the given phone number.
 
-    Stores the phone_code_hash server-side (never exposed to the client)
-    and sets a ``pending_token`` cookie for subsequent submit-code calls.
+    The phone_code_hash stays server-side, on the caller's SessionManager.
+    Calling this again for the same slot (resend, or a different number)
+    replaces the login in progress.
     """
     phone = body.phone.strip()
     if not phone:
         raise HTTPException(status_code=422, detail="Phone number is required")
 
-    # Prevent concurrent login flows for the same phone number
-    for pa in _pending_auths.values():
-        if pa.phone == phone:
-            raise HTTPException(
-                status_code=409,
-                detail="Login already in progress for this phone number",
-            )
-
-    sm = _get_session_manager(request)
-
-    if sm is not None:
-        # SINGLE_USER_MODE — use the global SessionManager's client
-        client = sm.get_client(account)
-    else:
-        # Multi-user mode — create a temporary client for the auth flow.
-        # Reuse existing pending client if the user already started a flow.
-        existing_token = request.cookies.get("pending_token")
-        if existing_token and existing_token in _pending_auths:
-            client = _pending_auths[existing_token].client
-        else:
-            s = get_settings()
-            if not s.telegram_api_id or not s.telegram_api_hash:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Telegram API credentials not configured",
-                )
-            temp_sm = SessionManager(api_id=s.telegram_api_id, api_hash=s.telegram_api_hash)
-            client = temp_sm.get_client(account)
+    _ctx, sm = await _login_session_manager(request)
 
     try:
-        if not client.is_connected():
-            await client.connect()
-    except Exception as e:
-        logger.warning("Failed to connect to Telegram for %s: %s", account, e)
-        raise HTTPException(status_code=502, detail="Cannot connect to Telegram. Please try again.")
-
-    try:
-        sent = await client.send_code_request(phone)
+        if await sm.is_authorized(account):
+            raise HTTPException(status_code=409, detail="This account is already logged in. Log out first.")
+        sent = await sm.get_client(account).send_code_request(phone)
+    except HTTPException:
+        raise
     except errors.PhoneNumberInvalidError:
         raise HTTPException(status_code=422, detail="Invalid phone number")
-    except errors.FloodWaitError as e:
-        return JSONResponse(
-            {"detail": "Rate limited", "wait_seconds": e.seconds},
-            status_code=429,
+    except (errors.ApiIdInvalidError, errors.ApiIdPublishedFloodError):
+        raise HTTPException(
+            status_code=422,
+            detail="Telegram rejected the API credentials. Check your api_id and api_hash.",
         )
-    except Exception as e:
+    except errors.FloodWaitError as e:
+        return _flood_wait_response(e)
+    except (TimeoutError, OSError) as e:
+        logger.warning("Failed to connect to Telegram for %s: %s", account, e)
+        raise HTTPException(status_code=502, detail="Cannot connect to Telegram. Please try again.")
+    except errors.RPCError as e:
         logger.warning("Failed to send code for %s: %s", account, e)
         raise HTTPException(status_code=502, detail="Failed to send code. Please try again.")
 
-    # Store pending auth server-side
-    pending_token = secrets.token_urlsafe(32)
-    _pending_auths[pending_token] = PendingAuth(
-        phone=phone,
-        phone_code_hash=sent.phone_code_hash,
-        client=client,
-        account=account,
-        created_at=time.time(),
-    )
-
-    response = JSONResponse({"status": "code_sent"})
-    response.set_cookie(
-        "pending_token",
-        pending_token,
-        httponly=True,
-        samesite="strict",
-        secure=not get_settings().single_user_mode,
-        max_age=_PENDING_TTL_SECONDS,
-    )
-    return response
+    sm.start_login(account, phone, sent.phone_code_hash)
+    return {"status": "code_sent"}
 
 
-def _get_pending_auth(request: Request) -> PendingAuth:
-    """Resolve PendingAuth from the pending_token cookie.
+async def _finalize_login(request: Request, ctx: UserContext, sm: SessionManager, account: AccountKey) -> dict:
+    """Shared post-login logic for submit_code and submit_2fa."""
+    sm.finish_login(account)
 
-    Raises HTTPException(400) if the token is missing or expired.
-    """
-    token = request.cookies.get("pending_token")
-    if not token or token not in _pending_auths:
-        raise HTTPException(
-            status_code=400,
-            detail="No pending auth session. Please send a code first.",
-        )
-    pa = _pending_auths[token]
-    if time.time() - pa.created_at > _PENDING_TTL_SECONDS:
-        del _pending_auths[token]
-        raise HTTPException(status_code=400, detail="Auth session expired. Please send a new code.")
-    return pa
-
-
-async def _finalize_login(
-    request: Request,
-    sm: SessionManager | None,
-    client: TelegramClient,
-    account: AccountKey,
-) -> JSONResponse:
-    """Shared post-login logic for submit_code and submit_2fa.
-
-    Fetches user info, upgrades session (multi-user), cleans up pending auth,
-    and returns the success response.
-    """
     info = None
-    upgrade_warning = None
-    if sm is not None:
-        try:
-            info = await sm.get_user_info(account)
-        except Exception:
-            logger.warning("Failed to get user info for %s after login", account, exc_info=True)
-    else:
-        me = await client.get_me()
-        info = {
-            "phone": me.phone or "",
-            "name": f"{me.first_name or ''} {me.last_name or ''}".strip(),
-            "username": me.username,
-        }
-        try:
-            await _upgrade_session_after_login(request, client, account)
-        except Exception:
-            logger.exception("Failed to upgrade session after login")
-            upgrade_warning = "Session setup incomplete. Some features may not work until you re-login."
+    try:
+        info = await sm.get_user_info(account)
+    except (TimeoutError, OSError, errors.RPCError):
+        logger.warning("Failed to get user info for %s after login", account, exc_info=True)
 
-    # Clean up pending auth
-    token = request.cookies.get("pending_token")
-    if token and token in _pending_auths:
-        del _pending_auths[token]
-
-    user_info = AccountInfo(**info) if info else None
-    result: dict = {"status": "success", "user": user_info.model_dump() if user_info else None}
-    if upgrade_warning:
-        result["warning"] = upgrade_warning
-    response = JSONResponse(result)
-    response.delete_cookie("pending_token")
-    return response
+    result: dict = {"status": "success", "user": AccountInfo(**info).model_dump() if info else None}
+    if not get_settings().single_user_mode:
+        try:
+            await _persist_login(request, ctx, account)
+        except Exception:
+            logger.exception("Failed to store login in the session")
+            result["warning"] = "Session setup incomplete. Some features may not work until you re-login."
+    return result
 
 
 @router.post("/submit-code/{account}")
 @limiter.limit("5/5minutes")
 async def submit_code(request: Request, account: AccountKey, body: SubmitCodeRequest):
-    """Submit verification code to complete sign-in.
-
-    Reads phone and phone_code_hash from the server-side pending auth state.
-    """
+    """Submit the verification code to complete sign-in."""
     code = body.code.strip()
     if not code:
         raise HTTPException(status_code=422, detail="Verification code is required")
 
-    sm = _get_session_manager(request)
-    pa = _get_pending_auth(request)
-    client = sm.get_client(account) if sm is not None else pa.client
-
-    if pa.account != account:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid request for current authentication flow",
-        )
+    ctx, sm = await _login_session_manager(request)
+    pending = _require_pending_login(sm, account)
 
     try:
-        await client.sign_in(pa.phone, code, phone_code_hash=pa.phone_code_hash)
+        await sm.get_client(account).sign_in(pending.phone, code, phone_code_hash=pending.phone_code_hash)
     except errors.SessionPasswordNeededError:
-        return JSONResponse({"status": "2fa_required"})
+        return {"status": "2fa_required"}
     except errors.PhoneCodeInvalidError:
         raise HTTPException(status_code=422, detail="Invalid verification code")
     except errors.PhoneCodeExpiredError:
-        token = request.cookies.get("pending_token")
-        if token and token in _pending_auths:
-            del _pending_auths[token]
+        sm.finish_login(account)
         raise HTTPException(status_code=422, detail="Code expired. Please request a new one.")
     except errors.FloodWaitError as e:
-        return JSONResponse(
-            {"detail": "Rate limited", "wait_seconds": e.seconds},
-            status_code=429,
-        )
+        return _flood_wait_response(e)
+    except errors.RPCError as e:
+        logger.warning("Sign-in failed for %s: %s", account, e)
+        raise HTTPException(status_code=502, detail="Telegram rejected the login. Please request a new code.")
 
-    return await _finalize_login(request, sm, client, account)
+    return await _finalize_login(request, ctx, sm, account)
 
 
 @router.post("/submit-2fa/{account}")
 @limiter.limit("3/10minutes")
 async def submit_2fa(request: Request, account: AccountKey, body: Submit2FARequest):
-    """Submit 2FA password to complete sign-in."""
+    """Submit the 2FA password to complete sign-in."""
     password = body.password.strip()
     if not password:
         raise HTTPException(status_code=422, detail="2FA password is required")
 
-    sm = _get_session_manager(request)
-    pa = _get_pending_auth(request)
-    client = sm.get_client(account) if sm is not None else pa.client
-
-    if pa.account != account:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid request for current authentication flow",
-        )
+    ctx, sm = await _login_session_manager(request)
+    _require_pending_login(sm, account)
 
     try:
-        await client.sign_in(password=password)
+        await sm.get_client(account).sign_in(password=password)
     except errors.PasswordHashInvalidError:
         raise HTTPException(status_code=422, detail="Incorrect 2FA password")
     except errors.FloodWaitError as e:
-        return JSONResponse(
-            {"detail": "Rate limited", "wait_seconds": e.seconds},
-            status_code=429,
-        )
+        return _flood_wait_response(e)
+    except errors.RPCError as e:
+        logger.warning("2FA sign-in failed for %s: %s", account, e)
+        raise HTTPException(status_code=502, detail="Telegram rejected the login. Please request a new code.")
 
-    return await _finalize_login(request, sm, client, account)
+    return await _finalize_login(request, ctx, sm, account)
 
 
 @router.post("/logout/{account}")
 async def logout(request: Request, account: AccountKey):
-    """Log out and delete session for the specified account."""
-    from ..database import delete_cached_message_dates, get_db
+    """Log the account out of Telegram and forget what was stored for it."""
+    from ..database import clear_session_account, delete_cached_message_dates, get_db
+    from ..middleware import hash_token
 
-    sm = await _optional_session_manager(request)
+    ctx = await _optional_context(request)
+    sm = ctx.session_manager if ctx else None
     if sm is not None and await sm.is_authorized(account):
         account_id = await sm.get_account_id(account)
-        await sm.get_client(account).log_out()
-        if account_id is not None:
-            db = await get_db()
-            try:
+        await sm.logout(account)
+        db = await get_db()
+        try:
+            if account_id is not None:
                 await delete_cached_message_dates(db, [str(account_id)])
-            finally:
-                await db.close()
+            if ctx.session_token:
+                # Multi-user: drop the stored session too, or the next rebuild
+                # would find a dead session and discard the whole browser session.
+                await clear_session_account(db, hash_token(ctx.session_token), account)
+        finally:
+            await db.close()
     return {"status": "ok"}

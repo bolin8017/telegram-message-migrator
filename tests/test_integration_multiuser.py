@@ -1,11 +1,11 @@
 """Integration test: full multi-user flow with mocked Telethon.
 
 Exercises the complete lifecycle across all routers: setup credentials,
-auth status, send-code, submit-code, delete user data, concurrent login
-blocking, and multi-user isolation.
+auth status, delete user data and multi-user isolation. The login steps
+are covered in test_login_flow.py.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -15,19 +15,11 @@ import app.user_context
 from app.routes import auth, chats, live, transfer
 from app.routes import setup as setup_routes
 from app.routes import user as user_routes
-from app.routes.auth import _pending_auths, limiter
+from app.routes.auth import limiter
 
 from .conftest import TEST_API_HASH, TEST_API_ID, TEST_SERVER_SECRET
 
 # ── Fixtures ──────────────────────────────────────────────────────────
-
-
-@pytest.fixture(autouse=True)
-def clear_pending_auths():
-    """Clear pending auth entries between tests."""
-    _pending_auths.clear()
-    yield
-    _pending_auths.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -164,90 +156,6 @@ async def test_auth_status_after_setup(test_app):
     assert data["account_b"] is None
 
 
-# ── Test 3: Send code flow ───────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_send_code_flow(test_app):
-    """Setup then POST /api/auth/send-code/account_a creates a pending token."""
-    mock_client = _mock_telethon_client()
-
-    with patch("app.routes.auth.SessionManager") as MockSM:
-        mock_sm_instance = MagicMock()
-        mock_sm_instance.get_client = MagicMock(return_value=mock_client)
-        MockSM.return_value = mock_sm_instance
-
-        async with _make_client(test_app) as client:
-            await _do_setup(client)
-
-            resp = await client.post(
-                "/api/auth/send-code/account_a",
-                json={"phone": "+1234567890"},
-            )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "code_sent"
-    assert "pending_token" in resp.cookies
-
-    # Verify a pending auth entry was created server-side
-    assert len(_pending_auths) == 1
-    pa = next(iter(_pending_auths.values()))
-    assert pa.phone == "+1234567890"
-    assert pa.phone_code_hash == "hash123"
-    assert pa.account == "account_a"
-
-
-# ── Test 4: Full login flow ──────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_full_login_flow(test_app):
-    """Setup -> send-code -> submit-code -> verify account connected."""
-    mock_client = _mock_telethon_client()
-
-    with patch("app.routes.auth.SessionManager") as MockSM:
-        mock_sm_instance = MagicMock()
-        mock_sm_instance.get_client = MagicMock(return_value=mock_client)
-        MockSM.return_value = mock_sm_instance
-
-        async with _make_client(test_app) as client:
-            # Step 1: Setup credentials
-            await _do_setup(client)
-
-            # Step 2: Send code
-            resp = await client.post(
-                "/api/auth/send-code/account_a",
-                json={"phone": "+1234567890"},
-            )
-            assert resp.status_code == 200
-            assert resp.json()["status"] == "code_sent"
-
-            # Ensure pending_token is forwarded (httpx won't send
-            # cookies with Secure flag over plain HTTP in tests).
-            pt = resp.cookies.get("pending_token")
-            client.cookies.set("pending_token", pt)
-
-            # Step 3: Submit code
-            resp = await client.post(
-                "/api/auth/submit-code/account_a",
-                json={"code": "12345"},
-            )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "success"
-    assert data["user"] is not None
-    assert data["user"]["phone"] == "+1234567890"
-    assert data["user"]["name"] == "Test User"
-
-    # sign_in should have been called with server-side phone_code_hash
-    mock_client.sign_in.assert_called_once_with("+1234567890", "12345", phone_code_hash="hash123")
-
-    # Pending auth should be cleaned up after successful login
-    assert len(_pending_auths) == 0
-
-
 # ── Test 5: Delete user data ─────────────────────────────────────────
 
 
@@ -274,44 +182,6 @@ async def test_delete_user_data(test_app):
 
     # Cookie should be cleared (set-cookie header present)
     assert "session_id" in resp.headers.get("set-cookie", "")
-
-
-# ── Test 6: Concurrent login blocked ─────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_concurrent_login_blocked(test_app):
-    """send-code for the same phone number twice returns 409 conflict."""
-    mock_client = _mock_telethon_client()
-
-    with patch("app.routes.auth.SessionManager") as MockSM:
-        mock_sm_instance = MagicMock()
-        mock_sm_instance.get_client = MagicMock(return_value=mock_client)
-        MockSM.return_value = mock_sm_instance
-
-        async with _make_client(test_app) as client:
-            await _do_setup(client)
-
-            # First send-code should succeed
-            resp1 = await client.post(
-                "/api/auth/send-code/account_a",
-                json={"phone": "+1234567890"},
-            )
-            assert resp1.status_code == 200
-            assert resp1.json()["status"] == "code_sent"
-
-        # Second send-code for the same phone (different client session,
-        # simulating a concurrent request) should be blocked.
-        async with _make_client(test_app) as client2:
-            await _do_setup(client2, api_id=99999, api_hash="other_hash")
-
-            resp2 = await client2.post(
-                "/api/auth/send-code/account_a",
-                json={"phone": "+1234567890"},
-            )
-
-    assert resp2.status_code == 409
-    assert "already in progress" in resp2.json()["detail"].lower()
 
 
 # ── Test 7: Multi-user isolation ─────────────────────────────────────

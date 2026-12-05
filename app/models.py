@@ -27,7 +27,7 @@ class SendCodeRequest(BaseModel):
 
 class SubmitCodeRequest(BaseModel):
     code: str
-    # phone_code_hash removed — stored server-side via pending_token cookie
+    # phone_code_hash is never sent to the client; it stays on the caller's SessionManager
 
 
 class Submit2FARequest(BaseModel):

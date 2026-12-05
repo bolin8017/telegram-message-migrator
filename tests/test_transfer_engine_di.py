@@ -12,9 +12,9 @@ def test_engine_accepts_session_manager():
     assert engine._semaphore is semaphore
 
 
-def test_engine_max_messages_default():
+def test_engine_has_no_message_limit_by_default():
     engine = TransferEngine(session_manager=MagicMock(), semaphore=asyncio.Semaphore(10))
-    assert engine._max_messages == 50000
+    assert engine._max_messages is None
 
 
 def test_engine_persist_checkpoints_default_true():

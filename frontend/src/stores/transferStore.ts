@@ -12,6 +12,8 @@ export interface BackendProgress {
   last_error?: string | null;
   is_rate_limited?: boolean;
   rate_limit_wait_seconds?: number | null;
+  remaining_count?: number;
+  remaining_from?: string | null;
 }
 
 interface TransferState {
@@ -29,6 +31,9 @@ interface TransferState {
   lastError: string | null;
   isRateLimited: boolean;
   rateLimitWaitSeconds: number | null;
+  /** Messages the job's limit left untransferred, and the date of the first of them. */
+  remainingCount: number;
+  remainingFrom: string | null;
   // Actions
   setJobId: (id: string | null) => void;
   setStatus: (status: TransferStatus | 'idle') => void;
@@ -51,6 +56,8 @@ const initialState = {
   lastError: null as string | null,
   isRateLimited: false,
   rateLimitWaitSeconds: null as number | null,
+  remainingCount: 0,
+  remainingFrom: null as string | null,
 };
 
 export const useTransferStore = create<TransferState>()((set) => ({
@@ -70,6 +77,8 @@ export const useTransferStore = create<TransferState>()((set) => ({
       lastError: p.last_error !== undefined ? p.last_error : state.lastError,
       isRateLimited: p.is_rate_limited !== undefined ? p.is_rate_limited : state.isRateLimited,
       rateLimitWaitSeconds: p.rate_limit_wait_seconds !== undefined ? p.rate_limit_wait_seconds : state.rateLimitWaitSeconds,
+      remainingCount: p.remaining_count !== undefined ? p.remaining_count : state.remainingCount,
+      remainingFrom: p.remaining_from !== undefined ? p.remaining_from : state.remainingFrom,
     })),
   reset: () => set(initialState),
 }));

@@ -125,7 +125,7 @@ telegram-message-migrator/
 - Telethon `.session` files store auth state — must be in `.gitignore`
 - Respect Telegram flood limits — conservative rate limiting with jitter and exponential backoff
 - Two concurrent Telethon sessions (Account A + Account B) managed independently via SessionManager
-- Use `iter_messages(reverse=True)` for message traversal (auto-pagination, memory efficient)
+- Message traversal: read history newest to oldest with `iter_messages` and keep ids, not `Message` objects (`TransferEngine._collect_plan`); copy mode re-reads objects in id ranges (`min_id` / `max_id`). Do not use `reverse=True` or fetch-by-id in the transfer loop: an earlier version recorded hangs and throttling with them, and nobody has measured since
 - Media in Copy mode: download to temp files, not memory (supports up to 4GB)
 
 ## Rate Limiting Strategy

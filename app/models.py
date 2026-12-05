@@ -139,6 +139,9 @@ class TransferProgress(BaseModel):
     is_rate_limited: bool = False
     rate_limit_wait_seconds: int | None = None
     mode: str | None = None
+    # Set when the job's message limit left newer messages untransferred.
+    remaining_count: int = 0
+    remaining_from: str | None = None  # date (YYYY-MM-DD) of the first message left
 
 
 class TransferJob(BaseModel):

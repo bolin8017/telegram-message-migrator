@@ -4,7 +4,7 @@ import logging.handlers
 import os
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -62,11 +62,55 @@ def _setup_logging() -> None:
     logging.getLogger("aiosqlite").setLevel(logging.WARNING)
 
 
+# A session that never completed a Telegram login is dropped after this long
+# without a request. It holds only the credentials the visitor typed in.
+_UNFINISHED_SESSION_TTL = timedelta(hours=1)
+
+
+async def cleanup_sessions(settings) -> None:
+    """One cleanup pass over multi-user sessions.
+
+    A session ends ``session_expiry_days`` after its last request (one hour
+    if it never logged in). Activity is tracked in memory on every request
+    and written to the database here, so the database row is the single
+    record of whether a session is still alive.
+    """
+    from .database import (
+        cleanup_expired_sessions,
+        cleanup_unfinished_sessions,
+        get_db,
+        get_session_token_hashes,
+        update_session_last_active,
+    )
+    from .middleware import hash_token, shutdown_context
+    from .user_context import get_all_contexts, remove_context
+
+    log = logging.getLogger(__name__)
+    db = await get_db()
+    try:
+        for token, ctx in get_all_contexts().items():
+            if ctx.last_active != ctx.last_active_persisted:
+                await update_session_last_active(db, hash_token(token), ctx.last_active)
+                ctx.last_active_persisted = ctx.last_active
+
+        deleted = await cleanup_expired_sessions(db, settings.session_expiry_days)
+        deleted += await cleanup_unfinished_sessions(db, _UNFINISHED_SESSION_TTL)
+        if deleted:
+            log.info("Cleaned up %d expired sessions", deleted)
+        alive = await get_session_token_hashes(db)
+    finally:
+        await db.close()
+
+    # Unload contexts whose session row is gone.
+    for token, ctx in get_all_contexts().items():
+        if hash_token(token) not in alive:
+            remove_context(token)
+            await shutdown_context(ctx)
+
+
 async def _cleanup_loop(settings) -> None:
     """Background task: expire inactive sessions, clean up pending auths."""
-    from .database import cleanup_expired_sessions, get_db
     from .routes.auth import _pending_auths
-    from .user_context import get_all_contexts, remove_context
 
     while True:
         try:
@@ -84,23 +128,7 @@ async def _cleanup_loop(settings) -> None:
                     except Exception:
                         logging.getLogger(__name__).debug("Failed to disconnect pending auth client", exc_info=True)
 
-            # Clean expired user sessions from DB
-            db = await get_db()
-            try:
-                deleted = await cleanup_expired_sessions(db, settings.session_expiry_days)
-                if deleted:
-                    logging.getLogger(__name__).info("Cleaned up %d expired sessions", deleted)
-            finally:
-                await db.close()
-
-            # Clean UserContexts whose sessions were deleted
-            # (contexts in memory but no longer in DB)
-            for token, ctx in list(get_all_contexts().items()):
-                days_inactive = (datetime.now(UTC) - ctx.last_active).days
-                if days_inactive >= settings.session_expiry_days:
-                    if ctx.session_manager:
-                        await ctx.session_manager.disconnect_all()
-                    remove_context(token)
+            await cleanup_sessions(settings)
 
         except asyncio.CancelledError:
             raise

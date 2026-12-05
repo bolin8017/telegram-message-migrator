@@ -10,14 +10,14 @@ import secrets
 import time
 from dataclasses import dataclass
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from telethon import TelegramClient, errors
 
 from ..config import get_settings
-from ..middleware import get_user_context
+from ..middleware import get_user_context, set_session_cookie
 from ..models import (
     AccountInfo,
     AuthStatusResponse,
@@ -26,6 +26,7 @@ from ..models import (
     SubmitCodeRequest,
 )
 from ..telegram_client import AccountKey, SessionManager
+from ..user_context import UserContext
 
 logger = logging.getLogger(__name__)
 
@@ -71,14 +72,20 @@ def _get_session_manager(request: Request) -> SessionManager | None:
     return None
 
 
-async def _optional_session_manager(request: Request) -> SessionManager | None:
-    """The caller's SessionManager, or None when there is no valid session."""
+async def _optional_context(request: Request) -> UserContext | None:
+    """The caller's context, or None when there is no valid session."""
     try:
-        return (await get_user_context(request)).session_manager
+        return await get_user_context(request)
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
         return None
+
+
+async def _optional_session_manager(request: Request) -> SessionManager | None:
+    """The caller's SessionManager, or None when there is no valid session."""
+    ctx = await _optional_context(request)
+    return ctx.session_manager if ctx else None
 
 
 # ── Session upgrade after successful login (multi-user) ───────────────
@@ -175,13 +182,18 @@ async def _upgrade_session_after_login(
 
 
 @router.get("/status", response_model=AuthStatusResponse)
-async def get_auth_status(request: Request):
+async def get_auth_status(request: Request, response: Response):
     """Return authorization status for both accounts."""
     result: dict = {"account_a": None, "account_b": None}
 
     # Report "not logged in" (not 401) when there is no valid session — the
     # onboarding wizard calls this endpoint to find out where the user stands.
-    sm = await _optional_session_manager(request)
+    ctx = await _optional_context(request)
+    sm = ctx.session_manager if ctx else None
+    if ctx and ctx.session_token:
+        # Every page load passes through here: restart the cookie's lifetime so
+        # it ends SESSION_EXPIRY_DAYS after the last visit, like the DB row.
+        set_session_cookie(response, ctx.session_token)
 
     if sm is not None:
         for account in ("account_a", "account_b"):

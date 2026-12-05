@@ -33,6 +33,17 @@ class UserContext:
     api_hash: str = ""  # decrypted, in-memory only
     user_agent_hash: str | None = None  # SHA-256 of User-Agent at session creation
     ip_prefix: str | None = None  # network prefix of IP at session creation
+    last_active_persisted: datetime | None = None  # last value written to the DB row
+
+    @property
+    def is_busy(self) -> bool:
+        """True while a transfer job runs or live forwarding is on.
+
+        Busy contexts are never unloaded to make room for another session.
+        """
+        return (
+            getattr(self.engine, "is_running", False) is True or getattr(self.live_forwarder, "active", False) is True
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +103,12 @@ def remove_context(token: str) -> None:
         tokens.discard(token)
         if not tokens:
             del _user_sessions[ctx.user_id]
+
+
+def pick_eviction_candidate() -> UserContext | None:
+    """The least recently active context that is not doing work, if any."""
+    idle = [ctx for ctx in _contexts.values() if not ctx.is_busy]
+    return min(idle, key=lambda ctx: ctx.last_active, default=None)
 
 
 def get_all_contexts() -> dict[str, UserContext]:

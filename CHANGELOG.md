@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The frontend is built with Node.js 26 (the current LTS line) in the Docker image and in CI, up from 22. `package-lock.json` is written by the same npm major (11) that developers on Node 26 use; the npm 10 in the Node 22 image could no longer update the lock file at all (`Cannot read properties of null (reading 'edgesOut')`).
 - CI: `actions/checkout` 4 → 6, `actions/setup-python` 5 → 6, `docker/setup-buildx-action` 3 → 4, `docker/setup-qemu-action` 3 → 4, `github/codeql-action` 3 → 4.
 - Python dependencies are now pinned, with hashes, in `uv.lock`. The Docker image and both CI test jobs install exactly those versions and fail if the lock file no longer matches `pyproject.toml`; before, every image build resolved the newest versions allowed by the ranges in `pyproject.toml`. `pip-audit` now audits the lock file. Dependabot keeps `uv.lock` up to date (the `uv` ecosystem replaces `pip` in its configuration). Run `make lock` after changing a dependency.
 

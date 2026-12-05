@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { AccountKey, TransferMode } from '../../types/api';
 import { formatLocalDay } from '../../utils/localDay';
+import { describeTransferDuration, type TransferPace } from '../../utils/duration';
 
 interface TransferSummary {
   sourceAccount: AccountKey;
@@ -17,6 +18,7 @@ interface TransferSummary {
   keywordBlacklist?: string;
   estimateCount?: number;
   estimateCapped?: boolean;
+  estimatePace?: TransferPace;
 }
 
 interface TransferConfirmDialogProps {
@@ -72,6 +74,9 @@ export default function TransferConfirmDialog({
               ~{s.estimateCount.toLocaleString()} messages to transfer
               {s.estimateCapped && <span className="text-warning ml-1">(may be higher)</span>}
             </p>
+          )}
+          {s.estimateCount != null && s.estimatePace && (
+            <p>{describeTransferDuration(s.estimateCount, s.mode, s.estimatePace)}</p>
           )}
         </div>
 

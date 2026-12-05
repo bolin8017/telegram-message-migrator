@@ -1,4 +1,5 @@
 import { apiFetch } from './client';
+import type { TransferPace } from '../utils/duration';
 import type {
   AccountKey,
   ChatInfo,
@@ -41,7 +42,7 @@ export async function estimateCount(
   });
   if (dateFrom) qs.set('date_from', dateFrom);
   if (dateTo) qs.set('date_to', dateTo);
-  return apiFetch<{ count: number; total: number; capped: boolean }>(
+  return apiFetch<{ count: number; total: number; capped: boolean; pace?: TransferPace }>(
     `/api/transfer/estimate-count?${qs}`,
   );
 }

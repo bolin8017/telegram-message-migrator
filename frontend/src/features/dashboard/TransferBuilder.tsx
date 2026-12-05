@@ -395,6 +395,7 @@ export default function TransferBuilder() {
           keywordBlacklist: keywordBlacklist || undefined,
           estimateCount: estimateData?.count,
           estimateCapped: estimateData?.capped,
+          estimatePace: estimateData?.pace,
         }}
         isPending={createMutation.isPending}
         error={submitError}

@@ -13,6 +13,9 @@ class _BucketConfig:
     burst: int
 
 
+_DAY = 86400  # seconds; the daily cap counts in windows of this length
+
+
 @dataclass
 class RateLimiter:
     """Token-bucket rate limiter with adaptive backoff for Telegram API safety."""
@@ -76,13 +79,17 @@ class RateLimiter:
     def check_daily_cap(self) -> bool:
         """Returns True if daily cap is reached."""
         now = time.time()
-        if now - self._day_start > 86400:
+        if now - self._day_start >= _DAY:
             self._messages_today = 0
             self._day_start = now
         return self._messages_today >= get_settings().daily_message_cap
 
     def increment_daily(self) -> None:
         self._messages_today += 1
+
+    def seconds_until_daily_reset(self) -> float:
+        """How long until the 24-hour window that the daily cap counts in starts over."""
+        return max(0.0, _DAY - (time.time() - self._day_start))
 
     def daily_remaining(self) -> int:
         return max(0, get_settings().daily_message_cap - self._messages_today)
@@ -152,3 +159,24 @@ class RateLimiter:
         self._flood_timestamps.clear()
         self._batch_counter = 0
         self._bucket_configs = None
+
+
+def average_seconds_per_message(op: str) -> float:
+    """Average time one message takes at the configured limits, waits included.
+
+    Used to tell the user how long a transfer will take before it starts.
+    The token bucket releases one message per base delay; jitter moves each
+    send inside that interval without slowing the average. A batch cooldown
+    or long pause adds its length, less the tokens the bucket regains while
+    it lasts (up to the burst size). ``tests/test_rate_limiter.py`` compares
+    this with the real limiter run on a simulated clock.
+    """
+    s = get_settings()
+    cfg = RateLimiter()._cfg(op)
+    regained = cfg.burst * cfg.base_delay
+    cooldowns = s.long_pause_interval // s.batch_size
+    if s.long_pause_interval % s.batch_size == 0:
+        cooldowns -= 1  # the long pause replaces the cooldown that falls on the same message
+    waits = cooldowns * max(0.0, s.batch_cooldown - regained)
+    waits += max(0.0, (s.long_pause_min + s.long_pause_max) / 2 - regained)
+    return cfg.base_delay + waits / s.long_pause_interval

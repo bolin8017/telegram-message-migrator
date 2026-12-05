@@ -19,6 +19,7 @@ from ..config import get_settings
 from ..database import get_db, get_transfer_count, get_transfer_history
 from ..middleware import get_user_context, resolve_session_manager
 from ..models import TransferJobCreate
+from ..rate_limiter import average_seconds_per_message
 from ..telegram_client import AccountKey
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,21 @@ async def get_status(request: Request):
 _ESTIMATE_SCAN_LIMIT = 3000
 
 
+def _pace() -> dict:
+    """The speed a transfer runs at, so the UI can say how long one will take."""
+    settings = get_settings()
+    return {
+        "daily_cap": settings.daily_message_cap,
+        # A hosted session ends this many days after its last request, and its job with it.
+        "session_days": None if settings.single_user_mode else settings.session_expiry_days,
+        "seconds_per_message": {
+            "forward": round(average_seconds_per_message("forward"), 2),
+            # Copy speed depends on how many messages carry files; this is the text-only pace.
+            "copy": round(average_seconds_per_message("copy_text"), 2),
+        },
+    }
+
+
 def _as_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -204,7 +220,7 @@ async def estimate_count(
 
     dt_from, dt_to = _as_utc(date_from), _as_utc(date_to)
     if dt_from is None and dt_to is None:
-        return {"count": total, "total": total, "capped": False}
+        return {"count": total, "total": total, "capped": False, "pace": _pace()}
 
     # offset_date is an exclusive upper bound; a day later covers date_to's whole day.
     read_kwargs: dict = {"limit": _ESTIMATE_SCAN_LIMIT}
@@ -223,11 +239,11 @@ async def estimate_count(
             count += 1
     except (TimeoutError, OSError, tg_errors.RPCError) as e:
         logger.warning("Estimate read failed for chat %d: %s", source_chat_id, e)
-        return {"count": count, "total": total, "capped": True}
+        return {"count": count, "total": total, "capped": True, "pace": _pace()}
 
     # Stopped by the read limit rather than by the start of the range (or of the chat).
     capped = not reached_start and scanned >= _ESTIMATE_SCAN_LIMIT
-    return {"count": count, "total": total, "capped": capped}
+    return {"count": count, "total": total, "capped": capped, "pace": _pace()}
 
 
 @router.get("/target-chats")

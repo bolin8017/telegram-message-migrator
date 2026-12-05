@@ -432,3 +432,88 @@ async def test_a_job_asks_telegram_for_nothing_it_cannot_use():
 
     assert run.accounts.dest.call_count == 0  # no raw request such as GetFullUserRequest
     assert run.engine.status.value == "completed"
+
+
+# ── The daily cap ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock the limiter and the engine read, moved forward by the engine's own waits."""
+    import asyncio
+
+    now = [1_800_000_000.0]
+    waits: list[float] = []
+    gate = asyncio.Event()  # a wait ends when this is set
+    gate.set()
+
+    async def sleep(self, seconds):
+        waits.append(seconds)
+        await gate.wait()
+        now[0] += seconds
+
+    monkeypatch.setattr("time.time", lambda: now[0])
+    monkeypatch.setattr("app.transfer_engine.TransferEngine._sleep", sleep)
+    return type("Clock", (), {"now": now, "waits": waits, "gate": gate})
+
+
+async def test_job_waits_one_day_at_the_cap_and_continues_by_itself(monkeypatch, clock):
+    monkeypatch.setenv("DAILY_MESSAGE_CAP", "2")
+
+    run = await run_transfer([message(i, f"m{i}") for i in range(1, 6)])
+
+    assert run.accounts.forwarded_ids == [1, 2, 3, 4, 5]
+    assert run.engine.status.value == "completed"
+    assert clock.waits == [86400.0, 86400.0]
+    resume_times = [event["resume_at"] for event in run.events_of("daily_cap")]
+    assert resume_times == ["2027-01-16T08:00:00+00:00", "2027-01-17T08:00:00+00:00"]
+    assert run.engine.progress.daily_cap_resume_at is None
+    assert run.engine.progress.last_error is None
+
+
+async def test_status_says_when_a_job_waiting_at_the_cap_will_continue(monkeypatch, clock):
+    monkeypatch.setenv("DAILY_MESSAGE_CAP", "1")
+    clock.gate.clear()
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+
+    engine, events = await _start(accounts)
+    await _wait_until(lambda: any(e["type"] == "daily_cap" for e in events))
+
+    assert engine.status.value == "running"
+    assert engine.progress.daily_cap_resume_at == "2027-01-16T08:00:00+00:00"
+    engine.cancel()
+    clock.gate.set()
+    await engine._task
+
+
+async def test_pause_during_the_daily_wait_holds_after_the_window_reopens(monkeypatch, clock):
+    import asyncio
+
+    monkeypatch.setenv("DAILY_MESSAGE_CAP", "1")
+    clock.gate.clear()
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    engine, events = await _start(accounts)
+    await _wait_until(lambda: any(e["type"] == "daily_cap" for e in events))
+
+    engine.pause()
+    clock.gate.set()  # the window reopens while the job is paused
+    await _wait_until(lambda: any(e["type"] == "job_paused" for e in events))
+    await asyncio.sleep(0.02)
+    sent_while_paused = list(accounts.forwarded_ids)
+    engine.resume()
+    await asyncio.wait_for(engine._task, timeout=1.0)
+
+    assert sent_while_paused == [1]
+    assert accounts.forwarded_ids == [1, 2]
+
+
+async def test_cancel_while_waiting_for_the_daily_window_ends_the_job_at_once(monkeypatch):
+    monkeypatch.setenv("DAILY_MESSAGE_CAP", "1")
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    engine, events = await _start(accounts)
+    await _wait_until(lambda: any(e["type"] == "daily_cap" for e in events))
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+    assert accounts.forwarded_ids == [1]

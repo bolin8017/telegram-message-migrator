@@ -78,40 +78,22 @@ async def delete_user_data(ctx: UserContext = Depends(require_multi_user)):
 @router.get("/relay-group")
 async def get_relay_group_status(ctx: UserContext = Depends(require_multi_user)):
     """Return relay group status for current user."""
-    token = ctx.session_token
-
-    if ctx.session_manager and ctx.session_manager.relay_group_id:
-        db = await get_db()
-        try:
-            from ..database import get_relay_group as get_relay_group_record
-
-            record = await get_relay_group_record(db, hash_token(token))
-        finally:
-            await db.close()
-
+    sm = ctx.session_manager
+    if sm and sm.relay_group_id:
         return {
             "exists": True,
-            "group_id": ctx.session_manager.relay_group_id,
-            "created_at": record["created_at"] if record else None,
+            "group_id": sm.relay_group_id,
+            "created_at": await sm.relay_group_created_at(),
         }
-
     return {"exists": False, "group_id": None, "created_at": None}
 
 
 @router.delete("/relay-group")
 async def delete_relay_group_endpoint(ctx: UserContext = Depends(require_multi_user)):
     """Delete the relay group entirely."""
-    token = ctx.session_token
-
     if not ctx.session_manager or not ctx.session_manager.relay_group_id:
         raise HTTPException(status_code=404, detail="No relay group exists")
-
-    db = await get_db()
-    try:
-        await ctx.session_manager.delete_relay_group(db=db, user_token=hash_token(token))
-    finally:
-        await db.close()
-
+    await ctx.session_manager.delete_relay_group()
     return {"status": "deleted"}
 
 

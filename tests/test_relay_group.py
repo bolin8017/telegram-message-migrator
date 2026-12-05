@@ -59,101 +59,138 @@ async def test_save_relay_group_upsert(db):
 
 
 # ---------------------------------------------------------------------------
-# SessionManager relay group lifecycle tests
+# SessionManager relay group lifecycle
+#
+# The relay group belongs to a pair of Telegram accounts. A SessionManager
+# finds it again by that pair, so a restart (a new SessionManager for the
+# same two accounts) reuses the group instead of creating another one.
 # ---------------------------------------------------------------------------
 
 
-def _make_session_manager():
+class _Telegram:
+    """Just enough of Telegram to create, join, look up and delete relay groups."""
+
+    def __init__(self) -> None:
+        self.created: list[int] = []
+        self.deleted: list[int] = []
+        self.unreachable: set[int] = set()
+
+    def client(self, user_id: int) -> MagicMock:
+        client = MagicMock()
+        client.is_connected = MagicMock(return_value=True)
+        client.is_user_authorized = AsyncMock(return_value=True)
+        client.get_me = AsyncMock(return_value=MagicMock(user_id=user_id))
+
+        async def get_entity(group_id):
+            if group_id in self.unreachable or group_id in self.deleted:
+                raise ValueError("Cannot find any entity")
+            return f"group-{group_id}-as-{user_id}"
+
+        async def call(request):
+            name = type(request).__name__
+            if name == "CreateChannelRequest":
+                group_id = 5000 + len(self.created)
+                self.created.append(group_id)
+                return MagicMock(chats=[MagicMock(id=group_id)])
+            if name == "ExportChatInviteRequest":
+                return MagicMock(link="https://t.me/+invitehash")
+            if name == "DeleteChannelRequest":
+                self.deleted.append(int(request.channel.split("-")[1]))
+            return MagicMock()
+
+        client.get_entity = AsyncMock(side_effect=get_entity)
+        client.side_effect = call  # `await client(request)`
+        client.__call__ = AsyncMock(side_effect=call)
+        return client
+
+
+def _manager(telegram: _Telegram, account_a: int = 111, account_b: int = 222) -> SessionManager:
     sm = SessionManager(api_id=99999, api_hash="test_hash")
-    sm._clients["account_a"] = MagicMock()
-    sm._clients["account_b"] = MagicMock()
+    sm._clients["account_a"] = telegram.client(account_a)
+    sm._clients["account_b"] = telegram.client(account_b)
     return sm
 
 
-@pytest.mark.asyncio
-async def test_ensure_relay_group_creates_and_caches():
-    sm = _make_session_manager()
-    mock_entity_a = MagicMock()
-    mock_entity_b = MagicMock()
+@pytest.fixture
+async def relay_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("SINGLE_USER_MODE", "true")
+    monkeypatch.setenv("TELEGRAM_API_ID", "1")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "h")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "relay.db"))
+    from app.database import init_db
 
-    mock_result = MagicMock()
-    mock_result.chats = [MagicMock(id=123456)]
-    sm._clients["account_a"].__call__ = AsyncMock(
-        side_effect=[
-            mock_result,  # CreateChannelRequest
-            MagicMock(link="https://t.me/+abc123"),  # ExportChatInviteRequest
-        ]
-    )
-    sm._clients["account_a"].get_entity = AsyncMock(return_value=mock_entity_a)
-
-    sm._clients["account_b"].__call__ = AsyncMock()  # ImportChatInviteRequest
-    sm._clients["account_b"].get_entity = AsyncMock(return_value=mock_entity_b)
-
-    relay_a, relay_b = await sm.ensure_relay_group()
-    assert relay_a is mock_entity_a
-    assert relay_b is mock_entity_b
-
-    # Second call returns cached
-    relay_a2, relay_b2 = await sm.ensure_relay_group()
-    assert relay_a2 is mock_entity_a
+    await init_db()
 
 
-@pytest.mark.asyncio
-async def test_ensure_relay_group_idempotent_with_lock():
-    sm = _make_session_manager()
-    sm._relay_entity_a = MagicMock()
-    sm._relay_entity_b = MagicMock()
-    sm._relay_group_id = 999
+async def test_relay_group_is_created_once_and_cached(relay_db):
+    telegram = _Telegram()
+    sm = _manager(telegram)
 
-    relay_a, relay_b = await sm.ensure_relay_group()
-    assert relay_a is sm._relay_entity_a
-    assert relay_b is sm._relay_entity_b
+    first = await sm.ensure_relay_group()
+    second = await sm.ensure_relay_group()
 
-
-@pytest.mark.asyncio
-async def test_ensure_relay_group_persists_to_db(db):
-    sm = _make_session_manager()
-    mock_entity_a = MagicMock()
-    mock_entity_b = MagicMock()
-
-    mock_result = MagicMock()
-    mock_result.chats = [MagicMock(id=123456)]
-    sm._clients["account_a"].__call__ = AsyncMock(
-        side_effect=[
-            mock_result,
-            MagicMock(link="https://t.me/+abc123"),
-        ]
-    )
-    sm._clients["account_a"].get_entity = AsyncMock(return_value=mock_entity_a)
-    sm._clients["account_b"].__call__ = AsyncMock()
-    sm._clients["account_b"].get_entity = AsyncMock(return_value=mock_entity_b)
-
-    await sm.ensure_relay_group(db=db, user_token="token123")
-
-    result = await get_relay_group(db, "token123")
-    assert result is not None
-    assert result["group_id"] == 123456
+    assert first == ("group-5000-as-111", "group-5000-as-222")
+    assert second == first
+    assert telegram.created == [5000]
 
 
-@pytest.mark.asyncio
+async def test_a_new_session_manager_reuses_the_accounts_relay_group(relay_db):
+    telegram = _Telegram()
+    await _manager(telegram).ensure_relay_group()
+
+    after_restart = await _manager(telegram).ensure_relay_group()
+
+    assert after_restart == ("group-5000-as-111", "group-5000-as-222")
+    assert telegram.created == [5000]
+
+
+async def test_each_pair_of_accounts_has_its_own_relay_group(relay_db):
+    telegram = _Telegram()
+
+    await _manager(telegram, account_a=111, account_b=222).ensure_relay_group()
+    await _manager(telegram, account_a=333, account_b=444).ensure_relay_group()
+
+    assert telegram.created == [5000, 5001]
+
+
+async def test_a_relay_group_that_is_gone_is_replaced(relay_db):
+    telegram = _Telegram()
+    await _manager(telegram).ensure_relay_group()
+    telegram.unreachable.add(5000)
+
+    replaced = await _manager(telegram).ensure_relay_group()
+
+    assert replaced == ("group-5001-as-111", "group-5001-as-222")
+
+
+async def test_deleting_the_relay_group_forgets_it_everywhere(relay_db):
+    telegram = _Telegram()
+    sm = _manager(telegram)
+    await sm.ensure_relay_group()
+
+    await sm.delete_relay_group()
+    await _manager(telegram).ensure_relay_group()
+
+    assert telegram.deleted == [5000]
+    assert sm.relay_group_id is None
+    assert telegram.created == [5000, 5001]
+
+
+async def test_relay_group_reports_when_it_was_created(relay_db):
+    telegram = _Telegram()
+    sm = _manager(telegram)
+
+    assert await sm.relay_group_created_at() is None
+    await sm.ensure_relay_group()
+
+    assert (await sm.relay_group_created_at()).startswith("20")
+
+
 async def test_cleanup_relay_messages_best_effort():
-    sm = _make_session_manager()
+    sm = SessionManager(api_id=99999, api_hash="test_hash")
+    sm._clients["account_a"] = MagicMock()
     sm._relay_group_id = 123456
     sm._relay_entity_a = MagicMock()
 
     sm._clients["account_a"].__call__ = AsyncMock(side_effect=Exception("API error"))
     await sm.cleanup_relay_messages([1, 2, 3])  # should not raise
-
-
-@pytest.mark.asyncio
-async def test_delete_relay_group():
-    sm = _make_session_manager()
-    sm._relay_group_id = 123456
-    sm._relay_entity_a = MagicMock()
-    sm._relay_entity_b = MagicMock()
-    sm._clients["account_a"].__call__ = AsyncMock()
-
-    await sm.delete_relay_group()
-    assert sm._relay_group_id is None
-    assert sm._relay_entity_a is None
-    assert sm._relay_entity_b is None

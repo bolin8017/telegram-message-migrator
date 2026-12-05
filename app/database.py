@@ -55,6 +55,8 @@ CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_last_active ON user_sessions(last_active);
 """
 
+# `user_token` holds the relay group's owner: the pair of Telegram account ids
+# ("<account A id>:<account B id>") that uses it. The column keeps its old name.
 _RELAY_GROUPS_TABLE = """
 CREATE TABLE IF NOT EXISTS relay_groups (
     user_token TEXT PRIMARY KEY,

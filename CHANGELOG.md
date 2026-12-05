@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The database now carries a schema version (`PRAGMA user_version`) and is upgraded by ordered migrations at startup, each in one transaction. Both operating modes share one schema. A database written by a newer build is refused with a clear error instead of being opened against a schema the running build does not know; `OPERATIONS.md` describes what that means for rollbacks.
+
 ### Changed
 
 - Multi-user sessions now end `SESSION_EXPIRY_DAYS` after the last request instead of that long after creation: activity is written to the session row, and the cookie is renewed on each visit. Before, a session (and any live forwarding it ran) was cut off seven days after setup no matter how recently it was used. Sessions that never complete a Telegram login are removed after one hour without a request.

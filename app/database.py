@@ -88,25 +88,71 @@ async def get_db() -> aiosqlite.Connection:
     return db
 
 
+class SchemaVersionError(RuntimeError):
+    """The database was written by a build with a newer schema than this one."""
+
+
+def _statements(script: str) -> list[str]:
+    return [stmt.strip() for stmt in script.split(";") if stmt.strip()]
+
+
+# Ordered schema migrations. ``PRAGMA user_version`` stores how many have been
+# applied, so the list is append-only: never edit or reorder an entry that has
+# shipped, add a new one. Each entry is a list of SQL statements that run in
+# one transaction together with the version bump.
+#
+# Both operating modes share one schema; a mode simply leaves the other's
+# tables empty.
+_MIGRATIONS: list[list[str]] = [
+    # 1: the schema as it stood before versioning (IF NOT EXISTS makes this a
+    #    no-op on tables an existing database already has).
+    [
+        *_statements(_CREATE_TABLES),
+        *_statements(_MULTI_USER_TABLES),
+        *_statements(_RELAY_GROUPS_TABLE),
+        *_statements(_CHAT_DATE_CACHE_TABLE),
+    ],
+]
+
+SCHEMA_VERSION = len(_MIGRATIONS)
+
+
+async def _migrate(db: aiosqlite.Connection) -> None:
+    cursor = await db.execute("PRAGMA user_version")
+    current = (await cursor.fetchone())[0]
+    if current > SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"Database schema version {current} is newer than this build supports ({SCHEMA_VERSION}). "
+            "Deploy a newer image, or restore a backup taken before the upgrade."
+        )
+    for version in range(current + 1, SCHEMA_VERSION + 1):
+        await db.execute("BEGIN")
+        try:
+            for statement in _MIGRATIONS[version - 1]:
+                await db.execute(statement)
+            # PRAGMA takes no bound parameters; `version` is a loop integer.
+            await db.execute(f"PRAGMA user_version = {version}")  # nosec B608
+        except BaseException:
+            await db.rollback()
+            raise
+        await db.commit()
+
+
 async def init_db() -> None:
     settings = get_settings()
     db = await aiosqlite.connect(settings.db_path)
     try:
         await db.execute("PRAGMA journal_mode=WAL")
+        if not settings.single_user_mode:
+            await db.execute("PRAGMA secure_delete=ON")
+        await _migrate(db)
         if settings.single_user_mode:
-            await db.executescript(_CREATE_TABLES)
-            await db.executescript(_CHAT_DATE_CACHE_TABLE)
             # Mark stale "running"/"paused" jobs as cancelled on startup
             # (these were interrupted by a server restart)
             await db.execute(
                 "UPDATE transfers SET status='cancelled', updated_at=? WHERE status IN ('running', 'paused')",
                 (_now(),),
             )
-        else:
-            await db.execute("PRAGMA secure_delete=ON")
-            await db.executescript(_MULTI_USER_TABLES)
-            await db.executescript(_RELAY_GROUPS_TABLE)
-            await db.executescript(_CHAT_DATE_CACHE_TABLE)
         # Rows written before the cache was keyed by Telegram user id used the
         # slot name as owner; they can no longer be attributed to an account.
         await db.execute("DELETE FROM chat_date_cache WHERE account IN ('account_a', 'account_b')")

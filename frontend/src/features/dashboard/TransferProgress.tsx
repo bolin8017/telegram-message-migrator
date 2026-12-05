@@ -155,6 +155,20 @@ export default function TransferProgress() {
     updateProgress({ last_error: 'Auto-paused due to repeated rate limiting.' });
   }, [setStatus, updateProgress]);
 
+  // A pause or resume made in another tab, or by the server, reaches this view too.
+  const handlePaused = useCallback(() => setStatus('paused'), [setStatus]);
+  const handleResumed = useCallback(() => setStatus('running'), [setStatus]);
+
+  // The engine announces a FloodWait when it starts and reports it over again
+  // in the next progress event, which only comes once the wait is over.
+  const handleRateLimited = useCallback(
+    (data: unknown) => {
+      const wait = (data as { wait_seconds?: number } | null)?.wait_seconds;
+      if (wait != null) updateProgress({ is_rate_limited: true, rate_limit_wait_seconds: wait });
+    },
+    [updateProgress],
+  );
+
   // The job is not paused at the cap: it waits for the next 24-hour window by itself.
   const handleDailyCap = useCallback(
     (data: unknown) => {
@@ -219,6 +233,9 @@ export default function TransferProgress() {
       auth_expired: handleAuthExpired,
       auto_paused: handleAutoPaused,
       daily_cap: handleDailyCap,
+      rate_limited: handleRateLimited,
+      job_paused: handlePaused,
+      job_resumed: handleResumed,
       file_progress: handleFileProgress,
       message_transferred: handleTransferred,
       message_skipped: handleSkipped,

@@ -71,7 +71,7 @@ afterEach(() => {
 });
 
 describe('TransferProgress', () => {
-  it('subscribes only to events the server forwards', () => {
+  it('subscribes to exactly the events the server forwards', () => {
     // The route drops every event type that is not in its _TRANSFER_EVENTS set.
     const route = readFileSync(resolve(__dirname, '../../../app/routes/transfer.py'), 'utf8');
     const block = /_TRANSFER_EVENTS = frozenset\(\s*\{([^}]*)\}/.exec(route)?.[1] ?? '';
@@ -79,8 +79,10 @@ describe('TransferProgress', () => {
 
     const source = renderProgress();
 
+    // Both directions: an event the route drops never arrives, and an event the
+    // view ignores is something the user is not told.
     expect(forwarded).toContain('progress');
-    expect(forwarded).toEqual(expect.arrayContaining(Object.keys(source.listeners)));
+    expect([...forwarded].sort()).toEqual(Object.keys(source.listeners).sort());
   });
 
   it('says the chat is being read while there is no plan yet', () => {
@@ -203,5 +205,29 @@ describe('TransferProgress when an earlier job already transferred messages', ()
     expect(screen.getByText('Nothing left to send')).toBeInTheDocument();
     expect(screen.getByText(/All 200 messages in this range were already transferred by an earlier job/)).toBeInTheDocument();
     expect(screen.queryByText('Transfer completed!')).not.toBeInTheDocument();
+  });
+});
+
+describe('TransferProgress during a FloodWait', () => {
+  it('shows the wait Telegram imposed, and removes it when messages flow again', () => {
+    const source = renderProgress();
+
+    emit(source, 'rate_limited', { wait_seconds: 95 });
+    expect(screen.getByText(/Rate limited by Telegram\. Please wait 1:35/)).toBeInTheDocument();
+
+    emit(source, 'progress', { ...RUNNING, transferred_count: 21 });
+    expect(screen.queryByText(/Rate limited by Telegram/)).not.toBeInTheDocument();
+  });
+});
+
+describe('TransferProgress when the job is paused from elsewhere', () => {
+  it('follows a pause and a resume it did not make itself', () => {
+    const source = renderProgress();
+
+    emit(source, 'job_paused', {});
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+
+    emit(source, 'job_resumed', {});
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
   });
 });

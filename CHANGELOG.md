@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A FloodWait is now shown while it lasts. The progress view has a countdown for it ("Rate limited by Telegram. Please wait 1:35"), but it only read the flag from progress events, and none is sent during the wait; the server's `rate_limited` event was ignored, so the job just looked stuck. The view also follows a pause or resume made in another tab. A test now requires the view to handle exactly the events the server forwards.
 - The duration shown before a transfer starts no longer promises more than one job does. On a hosted instance a job stops at `MAX_MESSAGES_PER_JOB` (50,000), so for a larger chat the dialog now says so and estimates those messages only, instead of the whole chat. Where the message count is itself a lower bound ("may be higher"), the time is given as "at least".
 - On a hosted instance a job that is only waiting no longer keeps one of the `MAX_CONCURRENT_JOBS` slots: a paused job, a job auto-paused after repeated FloodWaits, and a job waiting at its daily cap (up to a day) give their slot back and queue for one again to continue. Before, ten such jobs would have kept every other user's job in the queue.
 - File download and upload progress now reaches the progress view. The engine broadcast it and the view listened for it, but the progress stream did not forward that event type. Tests now compare the engine's events, the stream's list and the view's subscriptions.

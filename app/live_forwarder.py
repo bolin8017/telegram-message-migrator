@@ -14,6 +14,9 @@ from .rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
+# A message that hits this many FloodWaits in a row is reported as failed.
+_MAX_FLOOD_WAITS = 3
+
 
 class LiveForwarder(EventBroadcaster):
     """Monitors a source chat and forwards/copies incoming messages to a destination."""
@@ -37,6 +40,7 @@ class LiveForwarder(EventBroadcaster):
         self._relay_a = None
         self._relay_b = None
         self._pending_relay_ids: list[int] = []
+        self._stopped = asyncio.Event()  # set by stop(); wakes handlers waiting out a FloodWait
 
     async def start(
         self,
@@ -117,6 +121,7 @@ class LiveForwarder(EventBroadcaster):
             await self._handle_message(event, dest_client)
 
         self._handler = on_new_message
+        self._stopped.clear()
         self.active = True
         logger.info("Live forwarder started: chat %d → %s mode", source_chat_id, self.mode)
         self._broadcast_sync("live_started", {"source_chat_id": source_chat_id, "mode": self.mode})
@@ -137,6 +142,7 @@ class LiveForwarder(EventBroadcaster):
             finally:
                 self._pending_relay_ids.clear()
         self.active = False
+        self._stopped.set()
         logger.info("Live forwarder stopped. Stats: %s", self.stats)
         self._broadcast_sync("live_stopped", self.stats.copy())
 
@@ -176,56 +182,71 @@ class LiveForwarder(EventBroadcaster):
         )
         await self.rate_limiter.acquire(op)
 
-        # Transfer
-        try:
-            if self.mode == "forward":
-                await dest_client.forward_messages(self.dest_entity, msg.id, self.source_entity_b)
-            elif self.mode == "relay_forward":
-                source_client = self._session_manager.get_client("account_a")
-                relay_result = await source_client.forward_messages(self._relay_a, msg.id, self._source_entity_a)
-                # forward_messages returns a single Message for a single ID, not a list
-                relay_msg_id = relay_result.id if not isinstance(relay_result, list) else relay_result[0].id
-                self._pending_relay_ids.append(relay_msg_id)
-                await dest_client.forward_messages(self.dest_entity, relay_msg_id, self._relay_b)
-                # Threshold cleanup
-                if len(self._pending_relay_ids) >= get_settings().live_relay_cleanup_threshold:
-                    await self._session_manager.cleanup_relay_messages(self._pending_relay_ids)
-                    self._pending_relay_ids.clear()
-            else:
-                await self._copy_message(dest_client, msg)
-            self.stats["forwarded"] += 1
-            self._broadcast_sync("live_message", {"message_id": msg.id, "status": "done"})
-        except Exception as exc:
-            # Intercept forwards-restricted in relay mode — downgrade to copy
-            if self.mode == "relay_forward" and isinstance(exc, tg_errors.ChatForwardsRestrictedError):
-                logger.warning("Source forbids forwarding, downgrading live forwarder to copy")
-                self.mode = "copy"
-                try:
-                    await self._copy_message(dest_client, msg)
-                    self.stats["forwarded"] += 1
-                    self._broadcast_sync("live_message", {"message_id": msg.id, "status": "done"})
-                    return
-                except Exception as copy_exc:
-                    exc = copy_exc  # fall through to normal error handling
-
-            strategy, reason = classify(exc)
-            logger.warning("Live forward msg %d: %s → %s", msg.id, reason, strategy)
-
-            if strategy == Strategy.pause and isinstance(exc, tg_errors.FloodWaitError):
-                self._broadcast_sync("live_rate_limited", {"wait_seconds": exc.seconds})
-                await asyncio.sleep(exc.seconds * get_settings().flood_extra_buffer)
-                self.rate_limiter.record_flood_wait()
-            elif strategy == Strategy.skip:
-                self.stats["skipped"] += 1
-                self._broadcast_sync("live_message", {"message_id": msg.id, "status": "skipped", "reason": reason})
-            elif strategy == Strategy.fail:
-                self.stats["failed"] += 1
-                self._broadcast_sync("live_error", {"message_id": msg.id, "error": reason, "fatal": True})
-                await self.stop()
+        # Transfer. A FloodWait is waited out and the message tried again; a
+        # message is only given up on after _MAX_FLOOD_WAITS waits in a row.
+        flood_waits = 0
+        while True:
+            try:
+                await self._send(dest_client, msg)
+                self.stats["forwarded"] += 1
+                self._broadcast_sync("live_message", {"message_id": msg.id, "status": "done"})
                 return
-            else:
-                self.stats["failed"] += 1
-                self._broadcast_sync("live_error", {"message_id": msg.id, "error": reason, "fatal": False})
+            except Exception as exc:
+                if self.mode == "relay_forward" and isinstance(exc, tg_errors.ChatForwardsRestrictedError):
+                    logger.warning("Source forbids forwarding, downgrading live forwarder to copy")
+                    self.mode = "copy"
+                    continue  # send this message again, as a copy
+
+                strategy, reason = classify(exc)
+                logger.warning("Live forward msg %d: %s → %s", msg.id, reason, strategy)
+
+                if strategy == Strategy.pause and isinstance(exc, tg_errors.FloodWaitError):
+                    flood_waits += 1
+                    self._broadcast_sync("live_rate_limited", {"wait_seconds": exc.seconds})
+                    self.rate_limiter.record_flood_wait()
+                    if flood_waits < _MAX_FLOOD_WAITS:
+                        await self._sleep(exc.seconds * get_settings().flood_extra_buffer)
+                        if not self.active:
+                            return  # stopped while waiting
+                        continue
+                    self.stats["failed"] += 1
+                    self._broadcast_sync("live_error", {"message_id": msg.id, "error": reason, "fatal": False})
+                elif strategy == Strategy.skip:
+                    self.stats["skipped"] += 1
+                    self._broadcast_sync("live_message", {"message_id": msg.id, "status": "skipped", "reason": reason})
+                elif strategy == Strategy.fail:
+                    self.stats["failed"] += 1
+                    self._broadcast_sync("live_error", {"message_id": msg.id, "error": reason, "fatal": True})
+                    await self.stop()
+                else:
+                    self.stats["failed"] += 1
+                    self._broadcast_sync("live_error", {"message_id": msg.id, "error": reason, "fatal": False})
+                return
+
+    async def _send(self, dest_client, msg) -> None:
+        """Deliver one message in the current mode."""
+        if self.mode == "forward":
+            await dest_client.forward_messages(self.dest_entity, msg.id, self.source_entity_b)
+        elif self.mode == "relay_forward":
+            source_client = self._session_manager.get_client("account_a")
+            relay_result = await source_client.forward_messages(self._relay_a, msg.id, self._source_entity_a)
+            # forward_messages returns a single Message for a single ID, not a list
+            relay_msg_id = relay_result.id if not isinstance(relay_result, list) else relay_result[0].id
+            self._pending_relay_ids.append(relay_msg_id)
+            await dest_client.forward_messages(self.dest_entity, relay_msg_id, self._relay_b)
+            # Threshold cleanup
+            if len(self._pending_relay_ids) >= get_settings().live_relay_cleanup_threshold:
+                await self._session_manager.cleanup_relay_messages(self._pending_relay_ids)
+                self._pending_relay_ids.clear()
+        else:
+            await self._copy_message(dest_client, msg)
+
+    async def _sleep(self, seconds: float) -> None:
+        """Sleep that returns early when forwarding is stopped."""
+        try:
+            await asyncio.wait_for(self._stopped.wait(), timeout=seconds)
+        except TimeoutError:
+            pass
 
     async def _copy_message(self, dest_client, msg) -> None:
         await copy_message(dest_client, self.dest_entity, msg)

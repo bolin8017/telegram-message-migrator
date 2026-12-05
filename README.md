@@ -29,6 +29,8 @@ docker compose up -d
 # Open http://localhost:8000
 ```
 
+The app is published on `127.0.0.1` only. Single-user mode has no login of its own, so anyone who can reach the port can read and transfer messages of both Telegram accounts. To use it from another machine, prefer an SSH tunnel (`ssh -L 8000:localhost:8000 your-server`). Setting `BIND_ADDR=0.0.0.0` in `.env` publishes it on every interface; do that only on a network you trust, and note that ports published by Docker are not filtered by host firewalls such as `ufw`.
+
 ## Multi-User Mode
 
 By default, the app runs in single-user mode (no auth required). To enable multi-user mode for shared deployments:

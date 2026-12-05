@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Breaking for LAN setups:** `docker-compose.yml` now publishes the app on `127.0.0.1` instead of every interface. Single-user mode has no authentication, so the old default exposed both logged-in Telegram accounts to anyone who could reach the port. If you open the UI from another machine, use an SSH tunnel or set `BIND_ADDR=0.0.0.0` in `.env` (new, documented in `.env.example` and the README). The production overlay is unaffected.
 - CI now runs the full frontend production build (`npm run build`) on pull requests. Before, only `tsc -b` ran there and `vite build` first ran in the Docker job after merge, so a change that broke the bundle could merge with green checks.
 
 ### Fixed

@@ -142,6 +142,8 @@ class TransferProgress(BaseModel):
     # Set when the job's message limit left newer messages untransferred.
     remaining_count: int = 0
     remaining_from: str | None = None  # date (YYYY-MM-DD) of the first message left
+    # Set while the job waits at the daily cap: when it sends again (ISO 8601, UTC).
+    daily_cap_resume_at: str | None = None
 
 
 class TransferJob(BaseModel):

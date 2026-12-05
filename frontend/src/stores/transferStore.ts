@@ -15,6 +15,7 @@ export interface BackendProgress {
   remaining_count?: number;
   remaining_from?: string | null;
   mode?: string | null;
+  daily_cap_resume_at?: string | null;
 }
 
 /** A file being moved for the message in hand (copy mode). */
@@ -55,6 +56,8 @@ interface TransferState {
   remainingFrom: string | null;
   /** How messages are actually being transferred: forward, relay_forward or copy. */
   mode: string | null;
+  /** Set while the job waits at the daily cap: the instant (ISO 8601) it sends again. */
+  dailyCapResumeAt: string | null;
   fileProgress: FileProgress | null;
   /** The most recent skipped or failed messages (at most MAX_ISSUES) and how many there were in all. */
   issues: TransferIssue[];
@@ -86,6 +89,7 @@ const initialState = {
   remainingCount: 0,
   remainingFrom: null as string | null,
   mode: null as string | null,
+  dailyCapResumeAt: null as string | null,
   fileProgress: null as FileProgress | null,
   issues: [] as TransferIssue[],
   issueCount: 0,
@@ -111,6 +115,7 @@ export const useTransferStore = create<TransferState>()((set) => ({
       remainingCount: p.remaining_count !== undefined ? p.remaining_count : state.remainingCount,
       remainingFrom: p.remaining_from !== undefined ? p.remaining_from : state.remainingFrom,
       mode: p.mode !== undefined ? p.mode : state.mode,
+      dailyCapResumeAt: p.daily_cap_resume_at !== undefined ? p.daily_cap_resume_at : state.dailyCapResumeAt,
     })),
   setFileProgress: (fileProgress) => set({ fileProgress }),
   addIssue: (issue) =>

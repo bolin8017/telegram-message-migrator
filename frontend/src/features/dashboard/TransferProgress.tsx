@@ -9,6 +9,7 @@ import {
 import { useTransferStore, type BackendProgress, type TransferIssue } from '../../stores/transferStore';
 import { useSSE } from '../../hooks/useSSE';
 import { markJobDismissed } from './dismissedJob';
+import { formatLocalTime } from '../../utils/duration';
 import FloodWaitTimer from '../../components/FloodWaitTimer';
 import type { TransferStatus as TransferStatusType } from '../../types/api';
 
@@ -70,6 +71,7 @@ export default function TransferProgress() {
   const remainingCount = useTransferStore((s) => s.remainingCount);
   const remainingFrom = useTransferStore((s) => s.remainingFrom);
   const mode = useTransferStore((s) => s.mode);
+  const dailyCapResumeAt = useTransferStore((s) => s.dailyCapResumeAt);
   const fileProgress = useTransferStore((s) => s.fileProgress);
   const issues = useTransferStore((s) => s.issues);
   const issueCount = useTransferStore((s) => s.issueCount);
@@ -145,10 +147,13 @@ export default function TransferProgress() {
     updateProgress({ last_error: 'Auto-paused due to repeated rate limiting.' });
   }, [setStatus, updateProgress]);
 
-  const handleDailyCap = useCallback(() => {
-    setStatus('paused');
-    updateProgress({ last_error: 'Daily message cap reached.' });
-  }, [setStatus, updateProgress]);
+  // The job is not paused at the cap: it waits for the next 24-hour window by itself.
+  const handleDailyCap = useCallback(
+    (data: unknown) => {
+      updateProgress({ daily_cap_resume_at: (data as { resume_at?: string } | null)?.resume_at ?? null });
+    },
+    [updateProgress],
+  );
 
   const handleOpen = useCallback(() => {
     getTransferStatus()
@@ -386,6 +391,13 @@ export default function TransferProgress() {
                 seconds={rateLimitWaitSeconds}
                 onExpire={handleFloodWaitExpire}
               />
+            )}
+
+            {/* Waiting at the daily cap */}
+            {dailyCapResumeAt && (
+              <div className="alert alert-info text-sm" role="status">
+                Daily message cap reached. The job continues by itself on {formatLocalTime(dailyCapResumeAt)}.
+              </div>
             )}
 
             {/* Last error (non-terminal) */}

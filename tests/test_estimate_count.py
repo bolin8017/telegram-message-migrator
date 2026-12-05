@@ -71,7 +71,8 @@ async def test_estimate_without_dates_uses_the_chat_total_and_reads_nothing(hist
     async with _http(application) as http:
         resp = await http.get("/api/transfer/estimate-count", params={"source_chat_id": CHAT})
 
-    assert resp.json() == {"count": 50, "total": 50, "capped": False}
+    body = resp.json()
+    assert (body["count"], body["total"], body["capped"]) == (50, 50, False)
     assert scanned == []
 
 
@@ -119,7 +120,8 @@ async def test_estimate_gives_up_after_a_bounded_read_and_says_so(history_app, m
             params={"source_chat_id": CHAT, "date_from": msgs[0].date.replace(hour=0).isoformat()},
         )
 
-    assert resp.json() == {"count": 25, "total": 400, "capped": True}
+    body = resp.json()
+    assert (body["count"], body["total"], body["capped"]) == (25, 400, True)
     assert len(scanned) == 25
     assert accounts.reads[-1]["limit"] == 25
 
@@ -177,3 +179,23 @@ async def test_message_list_with_a_date_range_returns_only_that_range(history_ap
         )
 
     assert [m["id"] for m in resp.json()["messages"]] == [12, 11, 10]
+
+
+async def test_estimate_reports_the_pace_a_transfer_will_run_at(history_app):
+    application, _accounts, _scanned = history_app(_daily(50))
+
+    async with _http(application) as http:
+        resp = await http.get("/api/transfer/estimate-count", params={"source_chat_id": CHAT})
+
+    pace = resp.json()["pace"]
+    assert pace["daily_cap"] == 1500
+    assert pace["seconds_per_message"] == {"forward": 4.5, "copy": 4.95}
+    assert pace["session_days"] is None  # single-user: no session to expire
+
+
+def test_pace_tells_a_hosted_user_how_long_an_unused_session_lasts(monkeypatch):
+    from app.routes.transfer import _pace
+
+    monkeypatch.setenv("SINGLE_USER_MODE", "false")
+
+    assert _pace()["session_days"] == 7

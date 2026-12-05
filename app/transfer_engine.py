@@ -246,6 +246,36 @@ class TransferEngine(EventBroadcaster):
         except TimeoutError:
             pass
 
+    async def _wait_while_paused(self, db) -> None:
+        """Hold the job while it is paused. Returns at once when it is not."""
+        if self._pause_event.is_set():
+            return
+        await self._broadcast("job_paused", {})
+        if self._persist_checkpoints:
+            await update_transfer_status(
+                db,
+                self.job_id,
+                "paused",
+                transferred_count=self.progress.transferred_count,
+                failed_count=self.progress.failed_count,
+            )
+        await self._pause_event.wait()
+        if self._cancelled:
+            return
+        self.status = TransferStatus.running
+        await self._broadcast("job_resumed", {})
+
+    async def _wait_for_daily_window(self) -> None:
+        """At the daily cap, wait until the 24-hour window starts over (or the job is cancelled)."""
+        while not self._cancelled and self.rate_limiter.check_daily_cap():
+            wait = self.rate_limiter.seconds_until_daily_reset()
+            if self.progress.daily_cap_resume_at is None:
+                resume_at = datetime.fromtimestamp(time.time() + wait, UTC).isoformat(timespec="seconds")
+                self.progress.daily_cap_resume_at = resume_at
+                await self._broadcast("daily_cap", {"remaining": 0, "resume_at": resume_at})
+            await self._sleep(wait)
+        self.progress.daily_cap_resume_at = None
+
     # ── Core transfer loop ────────────────────────────
 
     async def _run(self) -> None:
@@ -384,22 +414,9 @@ class TransferEngine(EventBroadcaster):
                 if self._cancelled:
                     break
 
-                # Check pause
-                if not self._pause_event.is_set():
-                    await self._broadcast("job_paused", {})
-                    if self._persist_checkpoints:
-                        await update_transfer_status(
-                            db,
-                            self.job_id,
-                            "paused",
-                            transferred_count=self.progress.transferred_count,
-                            failed_count=self.progress.failed_count,
-                        )
-                    await self._pause_event.wait()
-                    if self._cancelled:
-                        break
-                    self.status = TransferStatus.running
-                    await self._broadcast("job_resumed", {})
+                await self._wait_while_paused(db)
+                if self._cancelled:
+                    break
 
                 # File size filter (copy mode only — forward doesn't re-upload). Checked
                 # per message, not in the plan: a job can fall back to copy part-way.
@@ -407,12 +424,11 @@ class TransferEngine(EventBroadcaster):
                     self.progress.skipped_count += 1
                     continue
 
-                # Daily cap check
+                # At the daily cap the job waits for the next window by itself. A pause
+                # requested during that wait still holds once the window reopens.
                 if self.rate_limiter.check_daily_cap():
-                    self.progress.last_error = "Daily message cap reached"
-                    await self._broadcast("daily_cap", {"remaining": 0})
-                    self.pause()
-                    await self._pause_event.wait()
+                    await self._wait_for_daily_window()
+                    await self._wait_while_paused(db)
                     if self._cancelled:
                         break
 

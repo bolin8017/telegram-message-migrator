@@ -206,6 +206,39 @@ async def test_a_session_without_requests_expires_and_is_shut_down(multi_app):
     ctx.session_manager.disconnect_all.assert_awaited_once()
 
 
+async def test_a_job_outlives_days_without_a_request_inside_the_expiry_window(multi_app):
+    from app.config import get_settings
+    from app.main import cleanup_sessions
+
+    _, token = await _setup(multi_app)
+    ctx = uc.get_context(token)
+    ctx.last_active = _ago(days=2)  # e.g. a job waiting at the daily cap, nobody watching
+    ctx.engine = MagicMock(is_running=True)
+    await _set_row(multi_app, token, encrypted_session_a=b"blob", last_active=_ago(days=2).isoformat())
+
+    await cleanup_sessions(get_settings())
+
+    assert uc.get_context(token) is ctx
+    ctx.engine.cancel.assert_not_called()
+
+
+async def test_a_job_ends_with_its_session_after_the_expiry_window(multi_app):
+    from app.config import get_settings
+    from app.main import cleanup_sessions
+
+    _, token = await _setup(multi_app)
+    ctx = uc.get_context(token)
+    ctx.last_active = _ago(days=8)
+    ctx.session_manager = MagicMock(disconnect_all=AsyncMock())
+    ctx.engine = MagicMock(is_running=True)
+    await _set_row(multi_app, token, encrypted_session_a=b"blob", last_active=_ago(days=8).isoformat())
+
+    await cleanup_sessions(get_settings())
+
+    assert uc.get_context(token) is None
+    ctx.engine.cancel.assert_called_once()
+
+
 async def test_a_session_that_never_logged_in_expires_after_an_hour(multi_app):
     from app.config import get_settings
     from app.main import cleanup_sessions

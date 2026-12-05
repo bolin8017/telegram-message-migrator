@@ -65,3 +65,81 @@ def test_rate_limiter_relay_forward_rate():
     rl = RateLimiter()
     rate = rl._rate("relay_forward")
     assert abs(rate - 1.0 / 4.0) < 0.01
+
+
+def _configure(monkeypatch, **env: str) -> None:
+    """Change settings after the autouse fixture has already loaded them."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("app.config._settings", None)
+
+
+def test_daily_window_reopens_exactly_when_the_countdown_reaches_zero(monkeypatch):
+    from app.rate_limiter import RateLimiter
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr("time.time", lambda: now[0])
+    _configure(monkeypatch, DAILY_MESSAGE_CAP="1")
+    rl = RateLimiter()
+    rl._day_start = now[0]
+    rl.increment_daily()
+    now[0] += 3600
+
+    assert rl.check_daily_cap() is True
+    assert rl.seconds_until_daily_reset() == 82800
+
+    now[0] += rl.seconds_until_daily_reset()
+
+    assert rl.check_daily_cap() is False
+    assert rl.seconds_until_daily_reset() == 86400
+
+
+async def _measured_pace(monkeypatch, op: str, messages: int = 3000) -> float:
+    """Seconds per message of the real limiter, run on a simulated clock."""
+    import random
+
+    from app.rate_limiter import RateLimiter
+
+    now = [1_800_000_000.0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr("time.time", lambda: now[0])
+    monkeypatch.setattr("asyncio.sleep", sleep)
+    random.seed(7)
+    rl = RateLimiter()
+    start = now[0]
+    for _ in range(messages):
+        await rl.acquire(op)
+        now[0] += 0.3  # the send itself
+        await rl.batch_cooldown()
+    return (now[0] - start) / messages
+
+
+@pytest.mark.parametrize("op", ["forward", "relay_forward", "copy_text", "copy_file"])
+async def test_estimated_pace_matches_the_limiter(monkeypatch, op):
+    from app.rate_limiter import average_seconds_per_message
+
+    estimate = average_seconds_per_message(op)
+
+    assert estimate == pytest.approx(await _measured_pace(monkeypatch, op), rel=0.04)
+
+
+async def test_estimated_pace_follows_the_configured_limits(monkeypatch):
+    from app.rate_limiter import average_seconds_per_message
+
+    default = average_seconds_per_message("forward")
+    _configure(
+        monkeypatch,
+        FORWARD_BASE_DELAY="2",
+        FORWARD_BURST="1",
+        BATCH_SIZE="10",
+        BATCH_COOLDOWN="30",
+        LONG_PAUSE_INTERVAL="50",
+    )
+
+    estimate = average_seconds_per_message("forward")
+
+    assert estimate != pytest.approx(default, rel=0.04)
+    assert estimate == pytest.approx(await _measured_pace(monkeypatch, "forward"), rel=0.04)

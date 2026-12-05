@@ -128,3 +128,48 @@ describe('TransferProgress', () => {
     expect(screen.getByText('130 messages were not transferred')).toBeInTheDocument();
   });
 });
+
+describe('TransferProgress at the daily cap', () => {
+  const RESUME_AT = '2027-01-16T12:00:00+00:00';
+
+  it('says when the job continues instead of showing it as paused', () => {
+    const source = renderProgress();
+
+    emit(source, 'daily_cap', { remaining: 0, resume_at: RESUME_AT });
+
+    expect(screen.getByRole('status')).toHaveTextContent(/Daily message cap reached\. The job continues by itself on .*16/);
+    expect(useTransferStore.getState().status).toBe('running');
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the notice when the connection drops', () => {
+    const source = renderProgress();
+    emit(source, 'daily_cap', { remaining: 0, resume_at: RESUME_AT });
+
+    act(() => source.onerror?.());
+
+    expect(screen.getByRole('status')).toHaveTextContent(/continues by itself/);
+  });
+
+  it('shows the notice again after a reload, from the job status', async () => {
+    vi.mocked(transferApi.getTransferStatus).mockResolvedValue({
+      job_id: 'abc123',
+      status: 'running',
+      progress: { ...RUNNING, daily_cap_resume_at: RESUME_AT },
+    });
+
+    const source = renderProgress();
+    act(() => source.onopen?.()); // the stream connects and the view reads the job's state
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/continues by itself/);
+  });
+
+  it('removes the notice when messages flow again', () => {
+    const source = renderProgress();
+    emit(source, 'daily_cap', { remaining: 0, resume_at: RESUME_AT });
+
+    emit(source, 'progress', { ...RUNNING, transferred_count: 21, daily_cap_resume_at: null });
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+});

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Login form: "Resend code", "Use a different number" and (2FA step) "Start over" buttons, and a link back to the API credentials step in the multi-user wizard. Before, the only way to correct a mistyped phone number or get another code was to reload the page.
 - The database now carries a schema version (`PRAGMA user_version`) and is upgraded by ordered migrations at startup, each in one transaction. Both operating modes share one schema. A database written by a newer build is refused with a clear error instead of being opened against a schema the running build does not know; `OPERATIONS.md` describes what that means for rollbacks.
 
 ### Changed
@@ -18,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Login form: errors now show the server's own message. A fixed "Invalid phone number" was shown for every validation error, including rejected API credentials, and a rate limit without a wait time appeared as "Unknown error".
 - Multi-user mode: login now uses the Telegram API credentials each user enters in the credentials step, as the README describes. The login steps were building their client from the server's `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` instead, so on a server without those variables (the documented multi-user setup) "send code" answered 500 and nobody could log in. Rejected credentials are reported as such instead of as an invalid phone number.
 - Login state is now tied to the caller's session instead of a global table keyed by a `pending_token` cookie. A login step requires the session from the credentials step, asking for a code again replaces the login in progress (so resending, or correcting the phone number, works), and an abandoned login no longer blocks that phone number. In single-user mode it used to block it until the process restarted.
 - Logging an account out now also removes its stored session from the multi-user session row, so a later restart restores the other account instead of discarding the whole browser session.

@@ -102,7 +102,9 @@ export default function OnboardingWizard() {
         <StepIndicator steps={stepNames} current={step} />
         {step === 0 && <WelcomeStep onNext={() => setStep(1)} />}
         {step === 1 && <CredentialsStep onNext={() => setStep(2)} />}
-        {step === 2 && <LoginStep account="account_a" onNext={() => setStep(3)} />}
+        {step === 2 && (
+          <LoginStep account="account_a" onNext={() => setStep(3)} onChangeCredentials={() => setStep(1)} />
+        )}
         {step === 3 && <LoginStep account="account_b" onNext={() => setStep(4)} />}
         {step === 4 && <CompleteStep />}
       </div>

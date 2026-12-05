@@ -87,6 +87,18 @@ class RateLimiter:
     def increment_daily(self) -> None:
         self._messages_today += 1
 
+    def restore_daily(self, sent: int, since: float) -> None:
+        """Count messages that the job records show were sent in the last 24 hours.
+
+        The count lives in memory, so a limiter created after a restart starts
+        at zero. *since* is when the first of those messages was sent: the
+        window is taken to have started then. A count already higher than the
+        records show is left alone.
+        """
+        if sent > self._messages_today:
+            self._messages_today = sent
+            self._day_start = since
+
     def seconds_until_daily_reset(self) -> float:
         """How long until the 24-hour window that the daily cap counts in starts over."""
         return max(0.0, _DAY - (time.time() - self._day_start))

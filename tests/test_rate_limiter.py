@@ -143,3 +143,32 @@ async def test_estimated_pace_follows_the_configured_limits(monkeypatch):
 
     assert estimate != pytest.approx(default, rel=0.04)
     assert estimate == pytest.approx(await _measured_pace(monkeypatch, "forward"), rel=0.04)
+
+
+def test_restoring_the_daily_count_never_lowers_it(monkeypatch):
+    from app.rate_limiter import RateLimiter
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr("time.time", lambda: now[0])
+    rl = RateLimiter()
+    rl._day_start = now[0] - 600
+    for _ in range(5):
+        rl.increment_daily()
+
+    rl.restore_daily(sent=3, since=now[0] - 7200)
+
+    assert rl.daily_remaining() == 1495
+    assert rl.seconds_until_daily_reset() == 86400 - 600
+
+
+def test_restoring_the_daily_count_anchors_the_window_at_the_oldest_send(monkeypatch):
+    from app.rate_limiter import RateLimiter
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr("time.time", lambda: now[0])
+    rl = RateLimiter()  # new after a restart
+
+    rl.restore_daily(sent=1200, since=now[0] - 7200)
+
+    assert rl.daily_remaining() == 300
+    assert rl.seconds_until_daily_reset() == 86400 - 7200

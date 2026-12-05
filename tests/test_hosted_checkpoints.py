@@ -339,3 +339,74 @@ async def test_upgrade_leaves_existing_jobs_without_an_owner(tmp_path, monkeypat
 
     assert await _rows(tmp_path / "old.db", "SELECT id, owner_user_id FROM transfers") == [("old-job", None)]
     assert await _rows(tmp_path / "old.db", "PRAGMA user_version") == [(5,)]
+
+
+# ── The daily cap after a restart ─────────────────────────────────────
+
+
+def _daily_cap(monkeypatch, cap: int) -> None:
+    """Set the cap after the database fixture has already loaded the settings."""
+    monkeypatch.setenv("DAILY_MESSAGE_CAP", str(cap))
+    monkeypatch.setattr("app.config._settings", None)
+
+
+async def _start_and_wait_for_cap(owner: int | None, accounts: FakeAccounts):
+    """Start a job on a new engine (as after a restart) and return it once it waits at the daily cap."""
+    from app.models import TransferJobCreate
+
+    engine = start_engine(accounts, persist_checkpoints=True)
+    events: list[dict] = []
+    original = engine._broadcast_sync
+
+    def record(event_type: str, data: dict) -> None:
+        events.append({"type": event_type, "data": dict(data)})
+        original(event_type, data)
+
+    engine._broadcast_sync = record
+    await engine.start(TransferJobCreate(source_chat_id=SOURCE_CHAT_ID, mode="forward"), owner_user_id=owner)
+    for _ in range(400):
+        if any(event["type"] == "daily_cap" for event in events) or not engine.is_running:
+            break
+        await asyncio.sleep(0.005)
+    return engine, [event["data"] for event in events if event["type"] == "daily_cap"]
+
+
+async def test_messages_sent_before_a_restart_count_against_the_daily_cap(monkeypatch, hosted_db):
+    _daily_cap(monkeypatch, 3)
+    await _job(ADA, _accounts(count=2))  # two sent; then the process restarts and the limiter is new
+    first_send = datetime.fromisoformat(
+        (await _rows(hosted_db, "SELECT MIN(created_at) FROM messages WHERE status = 'done'"))[0][0]
+    )
+
+    accounts = _accounts(count=6)
+    engine, cap_events = await _start_and_wait_for_cap(ADA, accounts)
+    await engine.stop()
+
+    assert accounts.forwarded_ids == [3]  # the third of the day; 1 and 2 were sent by the first job
+    assert len(cap_events) == 1
+    resume_at = datetime.fromisoformat(cap_events[0]["resume_at"])
+    assert abs(resume_at - (first_send + timedelta(days=1))) < timedelta(seconds=2)
+
+
+async def test_another_users_sends_do_not_use_up_my_daily_cap(monkeypatch):
+    _daily_cap(monkeypatch, 3)
+    await _job(GRACE, _accounts(count=3, account_a=GRACE, account_b=444))
+
+    mine = await _job(ADA, _accounts(count=3))
+
+    assert mine.accounts.forwarded_ids == [1, 2, 3]
+    assert mine.events_of("daily_cap") == []
+
+
+async def test_sends_older_than_a_day_do_not_count(monkeypatch, hosted_db):
+    _daily_cap(monkeypatch, 3)
+    await _job(ADA, _accounts(count=2))
+    yesterday = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    async with aiosqlite.connect(hosted_db) as db:
+        await db.execute("UPDATE messages SET created_at = ?", (yesterday,))
+        await db.commit()
+
+    again = await _job(ADA, _accounts(count=5))
+
+    assert again.accounts.forwarded_ids == [3, 4, 5]
+    assert again.events_of("daily_cap") == []

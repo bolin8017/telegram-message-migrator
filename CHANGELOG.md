@@ -32,6 +32,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CI: `actions/checkout` 4 → 7, `actions/setup-python` 5 → 7, `docker/setup-buildx-action` 3 → 4, `docker/setup-qemu-action` 3 → 4, `github/codeql-action` 3 → 4.
 - Python dependencies are now pinned, with hashes, in `uv.lock`. The Docker image and both CI test jobs install exactly those versions and fail if the lock file no longer matches `pyproject.toml`; before, every image build resolved the newest versions allowed by the ranges in `pyproject.toml`. `pip-audit` now audits the lock file. Dependabot keeps `uv.lock` up to date (the `uv` ecosystem replaces `pip` in its configuration). Run `make lock` after changing a dependency.
 
+### Fixed
+
+- The daily message cap no longer starts from zero after a server restart (or, on a hosted instance, after an idle session was unloaded). The count was kept in memory only. When a job starts, the messages its owner's jobs transferred in the last 24 hours now count against the cap, and the 24-hour window is taken to have begun with the first of them. One hosted user's messages do not count against another's.
+
 ### Security
 
 - `react-router` 6.30 → 7.18.7. Every 6.x release is affected by published advisories, among them a denial of service through crafted paths (GHSA-x8j4-g9rr-8j87) and open redirects; the fixes exist only in 7.18.3 and later. The app imports from `react-router` now; `react-router-dom` is no longer a dependency.

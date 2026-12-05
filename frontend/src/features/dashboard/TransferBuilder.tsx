@@ -193,15 +193,15 @@ export default function TransferBuilder() {
 
       {/* ── Target chat dropdown (when manual) ──────── */}
       {targetType === 'manual' && (
-        <div className="form-control max-w-sm">
-          <label className="label"><span className="label-text">Target Chat</span></label>
+        <div className="flex flex-col gap-1.5 max-w-sm">
+          <label className="label"><span className="text-sm text-base-content">Target Chat</span></label>
           {targetChatsLoading ? (
             <div className="flex items-center gap-2 p-2 text-sm text-base-content/60">
               <span className="loading loading-spinner loading-xs" /> Loading chats...
             </div>
           ) : (
             <select
-              className="select select-bordered select-sm w-full"
+              className="select select-sm w-full"
               value={targetChatId ?? ''}
               onChange={(e) => setTargetChatId(e.target.value ? Number(e.target.value) : undefined)}
             >
@@ -268,7 +268,7 @@ export default function TransferBuilder() {
       )}
 
       {/* ── Transfer settings ───────────────────────── */}
-      <div className="card bg-base-100 shadow-sm border border-base-300">
+      <div className="card bg-base-100 shadow-xs border border-base-300">
         <div className="card-body p-4 gap-3">
           <h3 className="card-title text-base">Transfer Settings</h3>
 
@@ -276,14 +276,14 @@ export default function TransferBuilder() {
             {/* Left column: mode & filters */}
             <div className="flex-1 space-y-3">
               {/* Mode */}
-              <div className="form-control">
-                <label className="label"><span className="label-text font-medium">Transfer Mode</span></label>
+              <div className="flex flex-col gap-1.5">
+                <label className="label"><span className="text-sm text-base-content font-medium">Transfer Mode</span></label>
                 <div className="flex gap-4">
                   <label className="label cursor-pointer gap-2">
                     <input type="radio" className="radio radio-primary radio-sm"
                       checked={mode === 'forward'} onChange={() => setMode('forward')} />
                     <div>
-                      <span className="label-text">Forward</span>
+                      <span className="text-sm text-base-content">Forward</span>
                       <p className="text-xs text-base-content/50">Shows original sender</p>
                     </div>
                   </label>
@@ -291,7 +291,7 @@ export default function TransferBuilder() {
                     <input type="radio" className="radio radio-primary radio-sm"
                       checked={mode === 'copy'} onChange={() => setMode('copy')} />
                     <div>
-                      <span className="label-text">Copy</span>
+                      <span className="text-sm text-base-content">Copy</span>
                       <p className="text-xs text-base-content/50">Sends as you</p>
                     </div>
                   </label>
@@ -299,18 +299,18 @@ export default function TransferBuilder() {
               </div>
 
               {/* Basic filters */}
-              <div className="form-control">
-                <label className="label"><span className="label-text font-medium">Content Filters</span></label>
+              <div className="flex flex-col gap-1.5">
+                <label className="label"><span className="text-sm text-base-content font-medium">Content Filters</span></label>
                 <div className="flex gap-4 flex-wrap">
                   <label className="label cursor-pointer gap-2">
                     <input type="checkbox" className="checkbox checkbox-sm"
                       checked={includeText} onChange={(e) => setIncludeText(e.target.checked)} />
-                    <span className="label-text">Include text</span>
+                    <span className="text-sm text-base-content">Include text</span>
                   </label>
                   <label className="label cursor-pointer gap-2">
                     <input type="checkbox" className="checkbox checkbox-sm"
                       checked={includeMedia} onChange={(e) => setIncludeMedia(e.target.checked)} />
-                    <span className="label-text">Include media</span>
+                    <span className="text-sm text-base-content">Include media</span>
                   </label>
                 </div>
               </div>
@@ -322,15 +322,15 @@ export default function TransferBuilder() {
                   Advanced Filters
                 </div>
                 <div className="collapse-content space-y-2">
-                  <label className="input input-bordered input-sm flex items-center gap-2 w-40">
+                  <label className="input input-sm flex items-center gap-2 w-40">
                     <input type="number" className="grow w-full" placeholder="No limit" min={0}
                       value={maxFileSizeMb} onChange={(e) => setMaxFileSizeMb(e.target.value)} />
                     <span className="text-sm text-base-content/60">MB</span>
                   </label>
-                  <input type="text" className="input input-bordered input-sm w-full"
+                  <input type="text" className="input input-sm w-full"
                     placeholder="Keyword whitelist (comma-separated)"
                     value={keywordWhitelist} onChange={(e) => setKeywordWhitelist(e.target.value)} />
-                  <input type="text" className="input input-bordered input-sm w-full"
+                  <input type="text" className="input input-sm w-full"
                     placeholder="Keyword blacklist (comma-separated)"
                     value={keywordBlacklist} onChange={(e) => setKeywordBlacklist(e.target.value)} />
                 </div>
@@ -340,7 +340,7 @@ export default function TransferBuilder() {
             {/* Right column: calendar (only shown when chat selected) */}
             {selectedChat && (
               <div className="lg:border-l lg:border-base-300 lg:pl-4">
-                <label className="label"><span className="label-text font-medium">Date Range</span></label>
+                <label className="label"><span className="text-sm text-base-content font-medium">Date Range</span></label>
                 <MessageCalendar
                   account={sourceAccount}
                   chatId={selectedChat.id}

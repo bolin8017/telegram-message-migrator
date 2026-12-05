@@ -11,4 +11,4 @@ paths:
 - Use correct backend field names: stats use `forwarded`/`failed`/`skipped` (not `errors`)
 - Path alias: `@/*` maps to `./src/*`
 - State split: Zustand for UI state, React Query for server cache
-- DaisyUI component classes for UI elements — avoid raw Tailwind for common patterns
+- daisyUI 5 component classes for UI elements — avoid raw Tailwind for common patterns. Do not use the daisyUI 4 names it removed (`form-control`, `label-text`, `input-bordered`, `select-bordered`); the active menu item is `menu-active`

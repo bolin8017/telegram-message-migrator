@@ -160,15 +160,15 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
 
       {phase === 'phone' && (
         <form onSubmit={handleSendCode} className="space-y-4">
-          <div className="form-control">
+          <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor={`phone-${account}`}>
-              <span className="label-text">Phone Number</span>
+              <span className="text-sm text-base-content">Phone Number</span>
             </label>
             <input
               id={`phone-${account}`}
               type="tel"
               inputMode="tel"
-              className="input input-bordered w-full"
+              className="input w-full"
               placeholder="+1234567890"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
@@ -194,9 +194,9 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
 
       {phase === 'code' && (
         <form onSubmit={handleSubmitCode} className="space-y-4">
-          <div className="form-control">
+          <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor={`code-${account}`}>
-              <span className="label-text">Verification Code</span>
+              <span className="text-sm text-base-content">Verification Code</span>
             </label>
             <input
               id={`code-${account}`}
@@ -204,7 +204,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
               inputMode="numeric"
               autoComplete="one-time-code"
               maxLength={6}
-              className="input input-bordered w-full"
+              className="input w-full"
               placeholder="123456"
               value={code}
               onChange={(e) => setCode(e.target.value)}
@@ -232,14 +232,14 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
 
       {phase === '2fa' && (
         <form onSubmit={handleSubmit2FA} className="space-y-4">
-          <div className="form-control">
+          <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor={`password-${account}`}>
-              <span className="label-text">2FA Password</span>
+              <span className="text-sm text-base-content">2FA Password</span>
             </label>
             <input
               id={`password-${account}`}
               type="password"
-              className="input input-bordered w-full"
+              className="input w-full"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={loading}

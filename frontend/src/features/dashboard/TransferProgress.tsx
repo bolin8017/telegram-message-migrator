@@ -177,7 +177,7 @@ export default function TransferProgress() {
   }, [updateProgress]);
 
   return (
-    <div className="card bg-base-100 shadow-sm">
+    <div className="card bg-base-100 shadow-xs">
       <div className="card-body">
         <h2 className="card-title text-lg">Transfer Progress</h2>
 

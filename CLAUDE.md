@@ -86,7 +86,7 @@ telegram-message-migrator/
 │   ├── index.html               # SPA entry point
 │   ├── package.json
 │   ├── vite.config.ts           # Vite config (proxy /api → :8000)
-│   ├── tailwind.config.ts       # Tailwind + DaisyUI themes
+│   ├── src/index.css            # Tailwind 4 entry: `@import 'tailwindcss'`, daisyUI plugin and themes
 │   └── tsconfig.json
 ├── tests/                       # Pytest test suite (backend)
 ├── pyproject.toml               # Project metadata and dependencies
@@ -115,7 +115,7 @@ telegram-message-migrator/
 
 - React 19 with TypeScript strict mode
 - State: Zustand for global state, React Query for server state
-- Styling: Tailwind CSS + DaisyUI component library
+- Styling: Tailwind CSS 4 + daisyUI 5. Both are configured in `src/index.css` (`@plugin "daisyui"`); there is no `tailwind.config.*`. Form fields use plain `input` / `select` (bordered by default) inside a `flex flex-col gap-1.5` wrapper; daisyUI 4's `form-control`, `label-text` and `*-bordered` classes no longer exist
 - Routing: React Router v8 (declarative `BrowserRouter` API, imported from `react-router`)
 - Testing: Vitest + Testing Library
 - Path alias: `@/*` maps to `./src/*`

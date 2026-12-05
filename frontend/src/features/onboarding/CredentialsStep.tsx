@@ -95,14 +95,14 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label" htmlFor="api-id">
-            <span className="label-text">API ID</span>
+            <span className="text-sm text-base-content">API ID</span>
           </label>
           <input
             id="api-id"
             type="number"
-            className="input input-bordered w-full"
+            className="input w-full"
             placeholder="e.g. 12345678"
             value={apiId}
             onChange={(e) => setApiId(e.target.value)}
@@ -111,15 +111,15 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
           />
         </div>
 
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label" htmlFor="api-hash">
-            <span className="label-text">API Hash</span>
+            <span className="text-sm text-base-content">API Hash</span>
           </label>
           <div className="join w-full">
             <input
               id="api-hash"
               type={showHash ? 'text' : 'password'}
-              className="input input-bordered join-item w-full"
+              className="input join-item w-full"
               placeholder="e.g. a1b2c3d4e5f6..."
               value={apiHash}
               onChange={(e) => setApiHash(e.target.value)}

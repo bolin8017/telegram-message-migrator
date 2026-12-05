@@ -56,7 +56,7 @@ export default function EventFeed() {
   // ── Empty state ───────────────────────────────────────
   if (events.length === 0) {
     return (
-      <div className="card bg-base-100 shadow-sm">
+      <div className="card bg-base-100 shadow-xs">
         <div className="card-body">
           <h2 className="card-title text-lg">Event Feed</h2>
           <div className="flex items-center justify-center py-8 text-base-content/50">
@@ -71,7 +71,7 @@ export default function EventFeed() {
 
   // ── Event list ────────────────────────────────────────
   return (
-    <div className="card bg-base-100 shadow-sm">
+    <div className="card bg-base-100 shadow-xs">
       <div className="card-body">
         <h2 className="card-title text-lg">Event Feed</h2>
         <div className="max-h-96 overflow-y-auto space-y-1">

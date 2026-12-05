@@ -35,7 +35,7 @@ export default function AccountCard({
   const info = account === 'account_a' ? accountA : accountB;
 
   return (
-    <div className="card bg-base-100 shadow-sm border border-base-300 flex-1 min-w-[250px]">
+    <div className="card bg-base-100 shadow-xs border border-base-300 flex-1 min-w-[250px]">
       <div className="card-body p-4 gap-3">
         {/* Label */}
         <div className="flex items-center gap-2">
@@ -51,7 +51,7 @@ export default function AccountCard({
 
         {/* Account selector */}
         <select
-          className="select select-bordered select-sm w-full"
+          className="select select-sm w-full"
           value={account}
           onChange={(e) => onAccountChange?.(e.target.value as AccountKey)}
           disabled={disabled || !onAccountChange}
@@ -93,7 +93,7 @@ export default function AccountCard({
                 onChange={() => onTargetTypeChange?.('saved_messages')}
                 disabled={disabled}
               />
-              <span className="label-text text-sm">Saved Messages</span>
+              <span className="text-sm text-base-content text-sm">Saved Messages</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -103,7 +103,7 @@ export default function AccountCard({
                 onChange={() => onTargetTypeChange?.('manual')}
                 disabled={disabled}
               />
-              <span className="label-text text-sm">Specific Chat</span>
+              <span className="text-sm text-base-content text-sm">Specific Chat</span>
             </label>
             {targetType === 'manual' && targetChatTitle && (
               <div className="text-xs text-base-content/60 pl-6 truncate">

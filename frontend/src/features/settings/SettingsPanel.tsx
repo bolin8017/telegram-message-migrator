@@ -173,7 +173,7 @@ function DangerZone() {
 
   return (
     <>
-      <div className="alert alert-error">
+      <div className="alert alert-error flex">
         <div className="flex w-full items-center justify-between">
           <div>
             <h3 className="font-bold">Delete All My Data</h3>
@@ -207,16 +207,16 @@ function DangerZone() {
             <li>Clear your browser session</li>
           </ul>
 
-          <div className="form-control">
+          <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor="confirm-delete-input">
-              <span className="label-text">
+              <span className="text-sm text-base-content">
                 Type <strong>DELETE</strong> to confirm
               </span>
             </label>
             <input
               id="confirm-delete-input"
               type="text"
-              className="input input-bordered w-full"
+              className="input w-full"
               placeholder="DELETE"
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}

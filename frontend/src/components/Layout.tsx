@@ -19,7 +19,7 @@ function NavItems({ onClick }: { onClick?: () => void }) {
             to={to}
             onClick={onClick}
             className={({ isActive }) =>
-              isActive ? 'active font-semibold' : ''
+              isActive ? 'menu-active font-semibold' : ''
             }
           >
             {label}
@@ -51,7 +51,7 @@ export default function Layout() {
       {/* Main content */}
       <div className="drawer-content flex flex-col">
         {/* Navbar */}
-        <div className="navbar bg-base-100 shadow-sm lg:hidden">
+        <div className="navbar bg-base-100 shadow-xs lg:hidden">
           <div className="flex-none">
             <label
               htmlFor={drawerId}
@@ -105,12 +105,12 @@ export default function Layout() {
           </div>
 
           {/* Navigation */}
-          <ul className="menu menu-md flex-1 px-2">
+          <ul className="menu menu-md w-full flex-1 px-2">
             <NavItems onClick={() => setSidebarOpen(false)} />
           </ul>
 
           {/* Account badges */}
-          <div className="p-4 space-y-2 border-t border-base-300">
+          <div className="p-4 flex flex-wrap gap-2 border-t border-base-300">
             <AccountBadge account="A" info={accountA} />
             <AccountBadge account="B" info={accountB} />
           </div>

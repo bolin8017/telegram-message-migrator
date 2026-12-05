@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Tailwind CSS 3.4 → 4.3 and daisyUI 4 → 5, which have to move together. Styling is now configured in `src/index.css` and `tailwind.config.ts` is gone. The interface takes on daisyUI 5's look: smaller corner radii, tighter spacing, a darker highlight for the active menu item. daisyUI 5 removed the form classes this app used in 62 places (`form-control`, `label-text`, `input-bordered`, `select-bordered`); they are replaced, and four layout regressions found by comparing screenshots of every screen were fixed (menu item width, the account badges in the sidebar, label spacing in forms, the button in the settings "danger zone"). Browsers older than Safari 16.4, Chrome 111 and Firefox 128 are no longer supported by Tailwind 4.
 - The Docker image runs on Python 3.15 (was 3.12). CI's main backend job follows the image; the second job stays on 3.11, the oldest supported version. `pyproject.toml` lists 3.13 to 3.15 as supported.
 - Frontend test tooling: Vitest 4 → 5, jsdom 29 → 31, `@testing-library/jest-dom` 6 → 8. No test needed changing.
 - Vite 5.4 → 8.4 with `@vitejs/plugin-react` 4 → 6. Vite 8 bundles with Rolldown instead of esbuild and Rollup; on this code the production JavaScript is 3.6% smaller (478 kB against 496 kB, 141.5 kB against 147.0 kB gzipped) and builds in about half the time. `vite.config.ts` uses `import.meta.dirname` instead of `__dirname`, as Vite's native config loader requires.

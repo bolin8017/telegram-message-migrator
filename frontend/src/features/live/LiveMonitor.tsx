@@ -135,7 +135,7 @@ export default function LiveMonitor() {
   // ── Active state ──────────────────────────────────────
   if (active) {
     return (
-      <div className="card bg-base-100 shadow-sm">
+      <div className="card bg-base-100 shadow-xs">
         <div className="card-body">
           <div className="flex items-center gap-3">
             <h2 className="card-title text-lg">Live Forwarding</h2>
@@ -192,14 +192,14 @@ export default function LiveMonitor() {
 
   // ── Start form (inactive state) ───────────────────────
   return (
-    <div className="card bg-base-100 shadow-sm">
+    <div className="card bg-base-100 shadow-xs">
       <div className="card-body">
         <h2 className="card-title text-lg">Live Forwarding</h2>
 
         {/* ── Source chat ─────────────────────────────── */}
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="label-text font-medium">Source Chat</span>
+            <span className="text-sm text-base-content font-medium">Source Chat</span>
           </label>
           {sourceChatsLoading ? (
             <div className="flex items-center gap-2 p-2 text-sm text-base-content/60">
@@ -208,7 +208,7 @@ export default function LiveMonitor() {
             </div>
           ) : (
             <select
-              className="select select-bordered select-sm w-full"
+              className="select select-sm w-full"
               value={selectedSourceChatId ?? ''}
               onChange={(e) =>
                 setSelectedSourceChatId(
@@ -227,9 +227,9 @@ export default function LiveMonitor() {
         </div>
 
         {/* ── Mode ───────────────────────────────────── */}
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="label-text font-medium">Mode</span>
+            <span className="text-sm text-base-content font-medium">Mode</span>
           </label>
           <div className="flex gap-4">
             <label className="label cursor-pointer gap-2">
@@ -240,7 +240,7 @@ export default function LiveMonitor() {
                 checked={formMode === 'forward'}
                 onChange={() => setFormMode('forward')}
               />
-              <span className="label-text">Forward</span>
+              <span className="text-sm text-base-content">Forward</span>
             </label>
             <label className="label cursor-pointer gap-2">
               <input
@@ -250,15 +250,15 @@ export default function LiveMonitor() {
                 checked={formMode === 'copy'}
                 onChange={() => setFormMode('copy')}
               />
-              <span className="label-text">Copy</span>
+              <span className="text-sm text-base-content">Copy</span>
             </label>
           </div>
         </div>
 
         {/* ── Target type ────────────────────────────── */}
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="label-text font-medium">Target</span>
+            <span className="text-sm text-base-content font-medium">Target</span>
           </label>
           <div className="flex gap-4">
             <label className="label cursor-pointer gap-2">
@@ -272,7 +272,7 @@ export default function LiveMonitor() {
                   setTargetChatId(undefined);
                 }}
               />
-              <span className="label-text">Saved Messages</span>
+              <span className="text-sm text-base-content">Saved Messages</span>
             </label>
             <label className="label cursor-pointer gap-2">
               <input
@@ -282,16 +282,16 @@ export default function LiveMonitor() {
                 checked={targetType === 'manual'}
                 onChange={() => setTargetType('manual')}
               />
-              <span className="label-text">Specific Chat</span>
+              <span className="text-sm text-base-content">Specific Chat</span>
             </label>
           </div>
         </div>
 
         {/* ── Target chat dropdown ────────────────────── */}
         {targetType === 'manual' && (
-          <div className="form-control">
+          <div className="flex flex-col gap-1.5">
             <label className="label">
-              <span className="label-text">Target Chat</span>
+              <span className="text-sm text-base-content">Target Chat</span>
             </label>
             {targetChatsLoading ? (
               <div className="flex items-center gap-2 p-2 text-sm text-base-content/60">
@@ -300,7 +300,7 @@ export default function LiveMonitor() {
               </div>
             ) : (
               <select
-                className="select select-bordered select-sm w-full"
+                className="select select-sm w-full"
                 value={targetChatId ?? ''}
                 onChange={(e) =>
                   setTargetChatId(
@@ -320,9 +320,9 @@ export default function LiveMonitor() {
         )}
 
         {/* ── Content filters ────────────────────────── */}
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="label-text font-medium">Content Filters</span>
+            <span className="text-sm text-base-content font-medium">Content Filters</span>
           </label>
           <div className="flex gap-4 flex-wrap">
             <label className="label cursor-pointer gap-2">
@@ -332,7 +332,7 @@ export default function LiveMonitor() {
                 checked={includeText}
                 onChange={(e) => setIncludeText(e.target.checked)}
               />
-              <span className="label-text">Include text</span>
+              <span className="text-sm text-base-content">Include text</span>
             </label>
             <label className="label cursor-pointer gap-2">
               <input
@@ -341,36 +341,36 @@ export default function LiveMonitor() {
                 checked={includeMedia}
                 onChange={(e) => setIncludeMedia(e.target.checked)}
               />
-              <span className="label-text">Include media</span>
+              <span className="text-sm text-base-content">Include media</span>
             </label>
           </div>
         </div>
 
         {/* ── Keywords ───────────────────────────────── */}
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="label-text font-medium">
+            <span className="text-sm text-base-content font-medium">
               Keyword Whitelist (optional)
             </span>
           </label>
           <input
             type="text"
-            className="input input-bordered input-sm w-full"
+            className="input input-sm w-full"
             placeholder="comma-separated keywords"
             value={keywordWhitelist}
             onChange={(e) => setKeywordWhitelist(e.target.value)}
           />
         </div>
 
-        <div className="form-control">
+        <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="label-text font-medium">
+            <span className="text-sm text-base-content font-medium">
               Keyword Blacklist (optional)
             </span>
           </label>
           <input
             type="text"
-            className="input input-bordered input-sm w-full"
+            className="input input-sm w-full"
             placeholder="comma-separated keywords"
             value={keywordBlacklist}
             onChange={(e) => setKeywordBlacklist(e.target.value)}

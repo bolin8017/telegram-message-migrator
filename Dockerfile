@@ -13,11 +13,21 @@ RUN npm run build
 # Stage 2: Install Python dependencies
 FROM python:3.12-slim AS python-builder
 
+# uv is only used here, to turn uv.lock into a hash-pinned requirements file.
+# The tag is pinned so that Dependabot's docker updates can propose new ones.
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /usr/local/bin/uv
+
 WORKDIR /build
 
-COPY pyproject.toml README.md ./
+# Dependencies first: exactly the versions in uv.lock, verified by hash.
+# --locked fails the build if uv.lock no longer matches pyproject.toml.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv export --locked --no-dev --no-emit-project -o requirements.txt \
+    && pip install --no-cache-dir --prefix=/install --require-hashes -r requirements.txt
+
+# Then the application itself, without resolving anything again.
 COPY app/ app/
-RUN pip install --no-cache-dir --prefix=/install .
+RUN pip install --no-cache-dir --prefix=/install --no-deps .
 
 # Stage 3: Production runtime
 FROM python:3.12-slim

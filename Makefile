@@ -1,4 +1,4 @@
-.PHONY: install dev-install dev run lint test clean build frontend-install frontend-dev frontend-build frontend-test frontend-lint
+.PHONY: install dev-install dev run lint lock test clean build frontend-install frontend-dev frontend-build frontend-test frontend-lint
 
 install:  ## Install production dependencies
 	pip install -e .
@@ -13,6 +13,9 @@ dev:  ## Show full-stack development instructions
 
 run:  ## Start the application
 	uvicorn app.main:app --reload --port 8000
+
+lock:  ## Re-resolve uv.lock after changing dependencies in pyproject.toml (needs uv)
+	uv lock
 
 lint:  ## Run linter
 	ruff check app/ tests/

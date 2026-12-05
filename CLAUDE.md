@@ -20,6 +20,7 @@ make build            # Build frontend + show next steps
 make test             # Run tests
 make lint             # Run linter
 make format           # Format code
+make lock             # Re-resolve uv.lock after changing dependencies (needs uv)
 
 # Frontend:
 make frontend-install # Install frontend dependencies
@@ -107,6 +108,7 @@ telegram-message-migrator/
 - Route modules in `app/routes/` — one file per domain (auth, chats, transfer)
 - Single uvicorn worker only (Telethon `.session` files are not thread-safe)
 - Lint with `ruff`, format with `ruff format`
+- Python dependencies: declared in `pyproject.toml`, pinned in `uv.lock`. CI and the Docker image install from the lock file and fail if it is stale, so run `make lock` after changing a dependency
 - Schema changes: append a list of statements to `_MIGRATIONS` in `app/database.py` (applied in order, tracked by `PRAGMA user_version`); never edit or reorder a migration that has shipped
 
 ### Frontend

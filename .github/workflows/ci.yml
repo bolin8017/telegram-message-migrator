@@ -30,10 +30,18 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -U pip
-      - run: pip install -e ".[dev]" pip-audit
-      - name: pip-audit (Python dependency CVEs)
-        run: pip-audit --skip-editable
+      - run: pip install -U pip uv==0.13.13
+      # Install exactly what uv.lock records (hash-checked). --locked fails if
+      # the lock file is out of date with pyproject.toml.
+      - name: Install locked dependencies
+        run: |
+          uv export --locked --extra dev --no-emit-project -o requirements-ci.txt
+          pip install --require-hashes -r requirements-ci.txt
+          pip install --no-deps -e .
+      - name: pip-audit (Python dependency CVEs, from the lock file)
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements-ci.txt --require-hashes --disable-pip
       - run: pytest tests/ -v
         env:
           TELEGRAM_API_ID: "12345"
@@ -50,8 +58,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -U pip
-      - run: pip install -e ".[dev]"
+      - run: pip install -U pip uv==0.13.13
+      - name: Install locked dependencies
+        run: |
+          uv export --locked --extra dev --no-emit-project -o requirements-ci.txt
+          pip install --require-hashes -r requirements-ci.txt
+          pip install --no-deps -e .
       - run: pytest tests/ -q
         env:
           TELEGRAM_API_ID: "12345"

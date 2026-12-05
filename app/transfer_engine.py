@@ -346,9 +346,6 @@ class TransferEngine(EventBroadcaster):
 
             self.progress.mode = self._effective_mode
 
-            # Apply account age multiplier for newer accounts
-            await self._apply_account_age_multiplier(dest_client)
-
             # Ids already transferred to this target, by this job or an earlier
             # one (a re-run after a restart gets a new job id).
             if self._persist_checkpoints:
@@ -768,42 +765,6 @@ class TransferEngine(EventBroadcaster):
             progress_cb=self._make_progress_cb,
             upload_limit=self._UPLOAD_LIMIT,
         )
-
-    async def _apply_account_age_multiplier(self, dest_client) -> None:
-        """Check destination account age and slow down rate for newer accounts."""
-        try:
-            me = await dest_client.get_me()
-            # Telethon User objects don't expose creation date directly,
-            # but we can check if the user has a premium flag or use the
-            # account's oldest known activity. As a practical proxy, we use
-            # the "date" field from the full user object if available.
-            # If unavailable, assume a mature account (no multiplier).
-            from telethon.tl.functions.users import GetFullUserRequest
-
-            full = await dest_client(GetFullUserRequest(me))
-            # full.users[0] may have a "date" field in some API layers
-            user_date = getattr(full.users[0] if full.users else me, "date", None)
-            if user_date:
-                from datetime import datetime
-
-                age_days = (datetime.now(UTC) - user_date).days
-                settings = get_settings()
-                if age_days < settings.new_account_days:
-                    self.rate_limiter.set_account_age_multiplier(settings.new_account_multiplier)
-                    logger.info(
-                        "New account detected (%d days), applying %.1fx delay multiplier",
-                        age_days,
-                        settings.new_account_multiplier,
-                    )
-                elif age_days < settings.medium_account_days:
-                    self.rate_limiter.set_account_age_multiplier(settings.medium_account_multiplier)
-                    logger.info(
-                        "Medium-age account (%d days), applying %.1fx delay multiplier",
-                        age_days,
-                        settings.medium_account_multiplier,
-                    )
-        except Exception:
-            logger.debug("Could not determine account age, using default rates")
 
     def _get_op_type(self, has_file: bool) -> str:
         if self._effective_mode == "forward":

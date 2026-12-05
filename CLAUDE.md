@@ -126,7 +126,7 @@ telegram-message-migrator/
 - Respect Telegram flood limits — conservative rate limiting with jitter and exponential backoff
 - Two concurrent Telethon sessions (Account A + Account B) managed independently via SessionManager
 - Message traversal: read history newest to oldest with `iter_messages` and keep ids, not `Message` objects (`TransferEngine._collect_plan`); copy mode re-reads objects in id ranges (`min_id` / `max_id`). Do not use `reverse=True` or fetch-by-id in the transfer loop: an earlier version recorded hangs and throttling with them, and nobody has measured since
-- Media in Copy mode: download to temp files, not memory (supports up to 4GB)
+- Media in Copy mode: download to temp files, not memory; files over 2 GB (Telegram's non-Premium upload limit, `TransferEngine._UPLOAD_LIMIT`) are skipped
 
 ## Rate Limiting Strategy
 
@@ -137,7 +137,6 @@ telegram-message-migrator/
 - Long pause: 1-3 min random rest every 100 messages
 - Daily cap: 1500 messages/day
 - FloodWait: obey wait time, halve rate, auto-pause after 2 occurrences in 30 min
-- New accounts (<30 days): all delays x2
 
 ## Git Conventions
 

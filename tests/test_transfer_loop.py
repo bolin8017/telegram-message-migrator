@@ -424,3 +424,11 @@ async def test_repeated_flood_waits_do_not_use_up_the_retry_attempts(monkeypatch
     assert len(attempts) == 5
     assert run.engine.progress.transferred_count == 1
     assert run.engine.progress.failed_count == 0
+
+
+async def test_a_job_asks_telegram_for_nothing_it_cannot_use():
+    """The destination account's profile was fetched to read a creation date Telegram does not provide."""
+    run = await run_transfer([message(1, "a")])
+
+    assert run.accounts.dest.call_count == 0  # no raw request such as GetFullUserRequest
+    assert run.engine.status.value == "completed"

@@ -15,8 +15,9 @@
 #   BACKUP_DIR=/var/backups/tgmigrate bash scripts/backup.sh
 #   RETENTION_DAYS=14 bash scripts/backup.sh        # prune > N days old
 #
-# Cron entry on the VM, /etc/cron.d/tgmigrate-backup (weekly Sunday 03:00):
-#   0 3 * * 0 root cd /home/bolin8017/telegram-message-migrator && BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
+# Cron entry on the VM, /etc/cron.d/tgmigrate-backup (weekly Sunday 03:00;
+# <repo> is the absolute path of the checkout):
+#   0 3 * * 0 root cd <repo> && BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

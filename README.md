@@ -33,7 +33,7 @@ The app is published on `127.0.0.1` only. Single-user mode has no login of its o
 
 ## Multi-User Mode
 
-By default, the app runs in single-user mode (no auth required). To enable multi-user mode for shared deployments:
+The provided `.env.example` sets `SINGLE_USER_MODE=true`: one person, no login of the app's own, Telegram API credentials from `.env`. If the variable is unset the app starts in multi-user mode, which requires `SERVER_SECRET`; a deployment that loses its configuration therefore refuses to start instead of running without access control. To run multi-user mode for a shared deployment:
 
 ```env
 SINGLE_USER_MODE=false

@@ -24,7 +24,6 @@ class RateLimiter:
     _messages_today: int = 0
     _day_start: float = field(default_factory=time.time)
     _batch_counter: int = 0
-    _account_age_multiplier: float = 1.0
     _bucket_configs: dict[str, "_BucketConfig"] | None = None
 
     def _cfg(self, op: str) -> _BucketConfig:
@@ -40,17 +39,10 @@ class RateLimiter:
         return self._bucket_configs.get(op, self._bucket_configs["forward"])
 
     def _rate(self, op: str) -> float:
-        """Current rate (tokens/sec) for the operation type, adjusted for account age."""
+        """Current rate (tokens/sec) for the operation type."""
         if op not in self._current_rates:
-            cfg = self._cfg(op)
-            # Slower rate for newer accounts (multiplier > 1 increases delay)
-            self._current_rates[op] = 1.0 / (cfg.base_delay * self._account_age_multiplier)
+            self._current_rates[op] = 1.0 / self._cfg(op).base_delay
         return self._current_rates[op]
-
-    def set_account_age_multiplier(self, multiplier: float) -> None:
-        """Set delay multiplier based on account age. Clears cached rates."""
-        self._account_age_multiplier = max(1.0, multiplier)
-        self._current_rates.clear()  # force recalculation
 
     def _refill(self, op: str) -> None:
         cfg = self._cfg(op)
@@ -159,5 +151,4 @@ class RateLimiter:
         self._current_rates.clear()
         self._flood_timestamps.clear()
         self._batch_counter = 0
-        self._account_age_multiplier = 1.0
         self._bucket_configs = None

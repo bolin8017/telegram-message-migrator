@@ -77,12 +77,6 @@ class Settings(BaseSettings):
     recovery_interval: int = 600
     recovery_factor: float = 1.15
 
-    # Account age multiplier
-    new_account_days: int = 30
-    new_account_multiplier: float = 2.0
-    medium_account_days: int = 90
-    medium_account_multiplier: float = 1.5
-
     # Relay group forwarding
     relay_forward_base_delay: float = 4.0
     live_relay_cleanup_threshold: int = 10

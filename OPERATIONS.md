@@ -154,10 +154,11 @@ ls -la /var/backups/tgmigrate/
 The VM runs the backup from a system cron file,
 `/etc/cron.d/tgmigrate-backup` (not root's personal crontab, so
 `sudo crontab -l` shows nothing). The file holds one line; the sixth field
-is the user it runs as:
+is the user it runs as, and `<repo>` stands for the absolute path of the
+checkout on the VM:
 
 ```cron
-0 3 * * 0 root cd /home/bolin8017/telegram-message-migrator && BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
+0 3 * * 0 root cd <repo> && BACKUP_DIR=/var/backups/tgmigrate RETENTION_DAYS=28 bash scripts/backup.sh >> /var/log/tgmigrate-backup.log 2>&1
 ```
 
 This runs Sunday 03:00 UTC and deletes backup directories older than 28

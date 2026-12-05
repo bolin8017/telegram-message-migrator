@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Dates in the transfer form are now days in the user's own time zone. The date range was sent as UTC days and the calendar marked "days with messages" by UTC date, so for a user at UTC+8 picking 1 December meant 08:00 on the 1st to 07:59 on the 2nd, and a day whose only messages were sent before 08:00 could not be picked at all. The browser's time zone is used for the range, the calendar, and the first and last day of the chat; the calendar cache is keyed by time zone (schema migration 3 rebuilds it).
 - Documentation now matches behaviour: the README no longer calls single-user mode "the default" (an unset `SINGLE_USER_MODE` means multi-user mode, which refuses to start without `SERVER_SECRET`); `CLAUDE.md` states the 2 GB copy limit and no longer lists the removed new-account rule; the runbook and `backup.sh` no longer carry a home-directory path.
 - The FloodWait countdown reported its expiry from inside a state updater, which React may run twice; under StrictMode the callback fired twice. It now reports from an effect, once.
 - Live forwarding no longer loses the message that hit a FloodWait. The forwarder waited as Telegram asked and then moved on, without sending the message or counting it as failed. It now sends the message again after the wait; a message that stays rate-limited three times in a row is reported as failed. Stopping live forwarding during such a wait drops the pending message instead of delivering it later.

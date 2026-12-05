@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AccountKey, TransferMode } from '../../types/api';
+import { formatLocalDay } from '../../utils/localDay';
 
 interface TransferSummary {
   sourceAccount: AccountKey;
@@ -53,7 +54,10 @@ export default function TransferConfirmDialog({
           <p><span className="font-medium">To:</span> {s.targetLabel} ({s.targetAccount === 'account_a' ? 'Account A' : 'Account B'})</p>
           <p><span className="font-medium">Mode:</span> {s.mode === 'forward' ? 'Forward (shows original sender)' : 'Copy (sends as you)'}</p>
           {(s.dateFrom || s.dateTo) && (
-            <p><span className="font-medium">Date range:</span> {s.dateFrom || 'start'} to {s.dateTo || 'now'}</p>
+            <p>
+              <span className="font-medium">Date range:</span>{' '}
+              {s.dateFrom ? formatLocalDay(s.dateFrom) : 'start'} to {s.dateTo ? formatLocalDay(s.dateTo) : 'now'}
+            </p>
           )}
           <p>
             <span className="font-medium">Filters:</span>{' '}

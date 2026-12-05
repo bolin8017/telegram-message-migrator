@@ -6,6 +6,7 @@ multi-user mode (per-user contexts via session_id cookie).
 
 import logging
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Request
 from telethon.tl import types
@@ -183,11 +184,24 @@ async def list_messages(
     return MessageListResponse(messages=messages, has_more=has_more)
 
 
+def _zone(tz: str) -> ZoneInfo:
+    """The time zone the user sees dates in (an IANA name from the browser)."""
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(status_code=422, detail=f"Unknown time zone: {tz}")
+
+
+def _local_day(moment: datetime, zone: ZoneInfo) -> str:
+    return moment.astimezone(zone).strftime("%Y-%m-%d")
+
+
 @router.get("/{account}/{chat_id}/date-range")
-async def chat_date_range(request: Request, account: AccountKey, chat_id: int):
-    """Get date boundaries and total message count for a chat."""
+async def chat_date_range(request: Request, account: AccountKey, chat_id: int, tz: str = "UTC"):
+    """Get the first and last day (in the user's time zone) and total message count for a chat."""
     import asyncio
 
+    zone = _zone(tz)
     sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
@@ -200,14 +214,14 @@ async def chat_date_range(request: Request, account: AccountKey, chat_id: int):
     # Latest message (1 RPC)
     latest = None
     async for msg in client.iter_messages(chat_id, limit=1):
-        latest = msg.date.strftime("%Y-%m-%d") if msg.date else None
+        latest = _local_day(msg.date, zone) if msg.date else None
 
     # Earliest message (1 RPC, with timeout protection for reverse=True bug)
     earliest = None
     try:
         async with asyncio.timeout(10.0):
             async for msg in client.iter_messages(chat_id, limit=1, reverse=True):
-                earliest = msg.date.strftime("%Y-%m-%d") if msg.date else None
+                earliest = _local_day(msg.date, zone) if msg.date else None
                 break
     except TimeoutError:
         logger.debug("Earliest message lookup timed out for chat %d", chat_id)
@@ -222,12 +236,17 @@ async def message_dates(
     chat_id: int,
     year: int,
     month: int,
+    tz: str = "UTC",
 ):
-    """Get dates with messages for a specific month (cached)."""
-    import calendar
+    """Days of a month that have messages, counted in the user's time zone (cached).
 
+    The calendar only lets these days be picked, so they must be the days the
+    user sees in Telegram: a message at 02:00 on the 15th in Taipei is still
+    the 14th in UTC.
+    """
     from ..database import get_cached_message_dates, get_db, set_cached_message_dates
 
+    zone = _zone(tz)
     sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
@@ -243,24 +262,24 @@ async def message_dates(
     # Check cache first
     db = await get_db()
     try:
-        cached = await get_cached_message_dates(db, owner, chat_id, year, month)
+        cached = await get_cached_message_dates(db, owner, chat_id, year, month, tz)
         if cached is not None:
             return {"dates": cached}
 
-        # Cache miss — scan messages for this month
-        last_day = calendar.monthrange(year, month)[1]
-        start = datetime(year, month, 1, tzinfo=UTC)
-        end = datetime(year, month, last_day, 23, 59, 59, tzinfo=UTC)
+        # Cache miss — scan the month, whose first and last instants depend on the zone.
+        start = datetime(year, month, 1, tzinfo=zone)
+        end = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=zone)  # first instant of the next month
 
         dates_set: set[str] = set()
+        # offset_date is an exclusive upper bound.
         async for msg in client.iter_messages(chat_id, offset_date=end, limit=None):
             if msg.date and msg.date < start:
                 break  # past the month boundary, stop
-            if msg.date and start <= msg.date <= end and not msg.action:
-                dates_set.add(msg.date.strftime("%Y-%m-%d"))
+            if msg.date and msg.date < end and not msg.action:
+                dates_set.add(_local_day(msg.date, zone))
 
         dates = sorted(dates_set)
-        await set_cached_message_dates(db, owner, chat_id, year, month, dates)
+        await set_cached_message_dates(db, owner, chat_id, year, month, tz, dates)
         return {"dates": dates}
     finally:
         await db.close()

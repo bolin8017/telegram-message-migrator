@@ -38,8 +38,10 @@ export async function getChatInfo(account: AccountKey, chatId: number) {
   );
 }
 
-export async function getDateRange(account: AccountKey, chatId: number) {
-  return apiFetch<DateRangeResponse>(`/api/chats/${account}/${chatId}/date-range`);
+/** First and last day of the chat, as days in *tz* (the user's time zone). */
+export async function getDateRange(account: AccountKey, chatId: number, tz: string) {
+  const qs = new URLSearchParams({ tz });
+  return apiFetch<DateRangeResponse>(`/api/chats/${account}/${chatId}/date-range?${qs}`);
 }
 
 export async function getMessageDates(
@@ -47,7 +49,8 @@ export async function getMessageDates(
   chatId: number,
   year: number,
   month: number,
+  tz: string,
 ) {
-  const qs = new URLSearchParams({ year: String(year), month: String(month) });
+  const qs = new URLSearchParams({ year: String(year), month: String(month), tz });
   return apiFetch<MessageDatesResponse>(`/api/chats/${account}/${chatId}/message-dates?${qs}`);
 }

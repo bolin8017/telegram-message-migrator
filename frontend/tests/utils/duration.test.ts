@@ -43,13 +43,13 @@ describe('describeTransferDuration', () => {
 
     expect(text).toContain('At most 1,500 messages are sent per day, so this takes about 3 days 1 h.');
     expect(text).toContain('continues by itself');
-    expect(text).toMatch(/It stops if the server restarts\.$/);
+    expect(text).toMatch(/After a server restart it waits for you to continue it from this page\.$/);
   });
 
   it('warns a hosted user that the job ends with an unused session', () => {
     const text = describeTransferDuration(50000, 'forward', { ...PACE, session_days: 7 });
 
-    expect(text).toMatch(/It stops if the server restarts or if you do not open this site for 7 days\.$/);
+    expect(text).toMatch(/continue it from this page\. The job ends if you do not open this site for 7 days\.$/);
   });
 
   it('says nothing for an empty job', () => {

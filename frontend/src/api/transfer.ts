@@ -26,6 +26,19 @@ export async function cancelJob() {
   return apiFetch<{ status: string }>('/api/transfer/jobs/cancel', { method: 'POST' });
 }
 
+/** Start a new job with the settings of one a server restart cut short. */
+export async function continueInterruptedJob(jobId: string) {
+  return apiFetch<{ job_id: string }>(`/api/transfer/interrupted/${encodeURIComponent(jobId)}/continue`, {
+    method: 'POST',
+  });
+}
+
+export async function discardInterruptedJob(jobId: string) {
+  return apiFetch<{ status: string }>(`/api/transfer/interrupted/${encodeURIComponent(jobId)}/discard`, {
+    method: 'POST',
+  });
+}
+
 export async function getTransferStatus() {
   return apiFetch<TransferStatusResponse>('/api/transfer/status');
 }

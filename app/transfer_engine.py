@@ -345,11 +345,21 @@ class TransferEngine(EventBroadcaster):
             self._semaphore.release()
 
     async def _wait_for_resume(self) -> None:
-        """Wait out a pause without a job slot, and take one again to go on."""
+        """Wait out a pause without a job slot, and take one again to go on.
+
+        Returns holding a slot and not paused, or cancelled. The job can be
+        paused again while it queues for the slot; it then gives the slot
+        back and waits once more.
+        """
         self._give_slot()
-        await self._pause_event.wait()
-        if not self._cancelled:
+        while not self._cancelled:
+            await self._pause_event.wait()
+            if self._cancelled:
+                break
             await self._take_slot()
+            if self._pause_event.is_set():
+                break
+            self._give_slot()
 
     async def _finish(self, db, final: str) -> None:
         """Record and announce how the job ended."""

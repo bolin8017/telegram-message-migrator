@@ -200,3 +200,34 @@ async def test_a_job_auto_paused_after_repeated_flood_waits_does_not_hold_a_slot
 
     assert (other_status, throttled_status) == ("completed", "completed")
     assert slots._value == 1
+
+
+async def test_pausing_again_while_queued_for_a_slot_keeps_the_job_paused(monkeypatch):
+    monkeypatch.setenv("DAILY_MESSAGE_CAP", "100")
+    slots = asyncio.Semaphore(1)
+    paused = Job(slots, count=2)
+    begun, release = _hang_on(paused, 1)
+    await paused.start()
+    await _soon(begun.wait())
+    paused.engine.pause()
+    release.set()
+    await paused.reaches("job_paused")
+    busy = Job(slots, count=1)
+    busy_begun, busy_release = _hang_on(busy, 1)
+    await busy.start()
+    await _soon(busy_begun.wait())
+    paused.engine.resume()
+    await asyncio.sleep(0.02)  # queued for the slot that `busy` holds
+
+    paused.engine.pause()  # the user changes their mind
+    busy_release.set()
+    await busy.ends()
+    await asyncio.sleep(0.05)
+    sent_while_paused, status_while_paused, free_slots = list(paused.sent), paused.engine.status.value, slots._value
+    paused.engine.resume()
+    final = await paused.ends()
+
+    assert (sent_while_paused, status_while_paused) == ([1], "paused")
+    assert free_slots == 1  # the paused job is not sitting on the slot it was queued for
+    assert (final, paused.sent) == ("completed", [1, 2])
+    assert slots._value == 1

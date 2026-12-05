@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- `react-router` 7.18 → 8.5. Version 8 needs React 19.2.7 or later and removes the `react-router-dom` package, which the app had already stopped using; the declarative routing API it uses is unchanged.
 - React 18.3 → 19.3 (with `react-dom` and their type packages). No source changes were needed: the app already used the new JSX transform, `createRoot`, and no API that React 19 removed.
 - Frontend dependencies updated within their declared ranges (103 packages in the lock file, among them TanStack Query and Virtual, PostCSS, Autoprefixer, Vitest, Testing Library).
 - The frontend is built with Node.js 26 (the current LTS line) in the Docker image and in CI, up from 22. `package-lock.json` is written by the same npm major (11) that developers on Node 26 use; the npm 10 in the Node 22 image could no longer update the lock file at all (`Cannot read properties of null (reading 'edgesOut')`).

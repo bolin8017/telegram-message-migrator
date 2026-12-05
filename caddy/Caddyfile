@@ -27,6 +27,12 @@
 
 	reverse_proxy app:8000 {
 		flush_interval -1
+		# Hand the app exactly one client address: the one resolved above
+		# (CF-Connecting-IP when the peer is a trusted Cloudflare edge, the
+		# peer address otherwise). Without this, X-Forwarded-For reaches the
+		# app as "<whatever the visitor sent>, <edge>", and the app's rate
+		# limits would be keyed by a value the visitor controls.
+		header_up X-Forwarded-For {client_ip}
 	}
 
 	header {

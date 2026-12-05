@@ -154,3 +154,36 @@ describe('DashboardPage', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
+
+describe('DashboardPage after a server restart', () => {
+  const INTERRUPTED = {
+    job_id: 'old-job',
+    source_chat_id: 1001,
+    mode: 'forward',
+    transferred_count: 900,
+    total_messages: 1200,
+    interrupted_at: '2026-12-05T04:00:00+00:00',
+  };
+
+  it('offers the interrupted job above the builder, and shows its progress once continued', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: '', status: 'pending', progress: null, interrupted: INTERRUPTED });
+    vi.mocked(transferApi.continueInterruptedJob).mockResolvedValue({ job_id: 'new-job' });
+    renderDashboard();
+
+    expect(await screen.findByText('A transfer was interrupted by a server restart')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByText('Transfer Progress')).toBeInTheDocument();
+    expect(useTransferStore.getState().jobId).toBe('new-job');
+  });
+
+  it('shows no banner when nothing was interrupted', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: '', status: 'pending', progress: null, interrupted: null });
+    renderDashboard();
+
+    expect(await screen.findByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+    expect(screen.queryByText(/interrupted by a server restart/)).not.toBeInTheDocument();
+  });
+});

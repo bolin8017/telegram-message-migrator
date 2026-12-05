@@ -191,13 +191,12 @@ async def init_db() -> None:
         if not settings.single_user_mode:
             await db.execute("PRAGMA secure_delete=ON")
         await _migrate(db)
-        if settings.single_user_mode:
-            # Mark stale "running"/"paused" jobs as cancelled on startup
-            # (these were interrupted by a server restart)
-            await db.execute(
-                "UPDATE transfers SET status='cancelled', updated_at=? WHERE status IN ('running', 'paused')",
-                (_now(),),
-            )
+        # No job survives a restart of the process: whatever was still under
+        # way was cut short. The dashboard offers to continue such a job.
+        await db.execute(
+            "UPDATE transfers SET status='interrupted', updated_at=? WHERE status IN ('pending', 'running', 'paused')",
+            (_now(),),
+        )
         # Rows written before the cache was keyed by Telegram user id used the
         # slot name as owner; they can no longer be attributed to an account.
         await db.execute("DELETE FROM chat_date_cache WHERE account IN ('account_a', 'account_b')")
@@ -374,6 +373,52 @@ async def delete_orphaned_transfers(db: aiosqlite.Connection) -> int:
     cursor = await db.execute(f"DELETE FROM transfers WHERE {_ORPHANED_TRANSFERS}")  # nosec B608
     await db.commit()
     return cursor.rowcount
+
+
+async def get_interrupted_transfer(db: aiosqlite.Connection, owner_user_id: int | None) -> dict | None:
+    """The owner's most recent job that a restart cut short, if any."""
+    cursor = await db.execute(
+        # The row's own counter is only written when a job pauses or ends; the
+        # message records are what was actually transferred.
+        """SELECT id, source_chat_id, mode, total_messages, updated_at,
+                  (SELECT COUNT(*) FROM messages m WHERE m.transfer_id = transfers.id AND m.status = 'done')
+                      AS transferred_count
+           FROM transfers WHERE status = 'interrupted' AND owner_user_id IS ?
+           ORDER BY updated_at DESC, created_at DESC LIMIT 1""",
+        (owner_user_id,),
+    )
+    row = await cursor.fetchone()
+    return dict(row) if row else None
+
+
+async def get_interrupted_transfer_by_id(
+    db: aiosqlite.Connection, transfer_id: str, owner_user_id: int | None
+) -> dict | None:
+    """One interrupted job, only if it belongs to this owner."""
+    cursor = await db.execute(
+        """SELECT id, config_json, source_account_id, dest_account_id FROM transfers
+           WHERE id = ? AND status = 'interrupted' AND owner_user_id IS ?""",
+        (transfer_id, owner_user_id),
+    )
+    row = await cursor.fetchone()
+    return dict(row) if row else None
+
+
+async def close_interrupted_transfer(
+    db: aiosqlite.Connection, transfer_id: str, owner_user_id: int | None, status: str
+) -> bool:
+    """Move the owner's interrupted job to *status*; False if it was not theirs or no longer interrupted.
+
+    The update is conditional on the row still being interrupted, so of two
+    requests to continue the same job only one succeeds.
+    """
+    cursor = await db.execute(
+        """UPDATE transfers SET status = ?, updated_at = ?
+           WHERE id = ? AND status = 'interrupted' AND owner_user_id IS ?""",
+        (status, _now(), transfer_id, owner_user_id),
+    )
+    await db.commit()
+    return cursor.rowcount == 1
 
 
 async def get_transfer_history(db: aiosqlite.Connection, limit: int = 50, offset: int = 0) -> list[dict]:

@@ -113,6 +113,17 @@ export interface TransferStatusResponse {
   job_id: string | null;
   status: TransferStatus | 'idle';
   progress: TransferProgress | null;
+  /** The caller's most recent job that a server restart cut short, if any. */
+  interrupted?: InterruptedJob | null;
+}
+
+export interface InterruptedJob {
+  job_id: string;
+  source_chat_id: number;
+  mode: string;
+  transferred_count: number;
+  total_messages: number;
+  interrupted_at: string;
 }
 
 // ── Live Forwarding ───────────────────────────────────

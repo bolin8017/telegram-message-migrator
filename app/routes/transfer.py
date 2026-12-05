@@ -16,7 +16,14 @@ from fastapi.responses import Response, StreamingResponse
 from telethon import errors as tg_errors
 
 from ..config import get_settings
-from ..database import get_db, get_transfer_count, get_transfer_history
+from ..database import (
+    close_interrupted_transfer,
+    get_db,
+    get_interrupted_transfer,
+    get_interrupted_transfer_by_id,
+    get_transfer_count,
+    get_transfer_history,
+)
 from ..middleware import get_user_context, resolve_session_manager
 from ..models import TransferJobCreate
 from ..rate_limiter import average_seconds_per_message
@@ -60,6 +67,13 @@ async def _get_engine(request: Request):
     return engine
 
 
+async def _owner(request: Request) -> int | None:
+    """Whose job records the caller reads and writes: the hosted user, or None on a single-user instance."""
+    if get_settings().single_user_mode:
+        return None
+    return (await get_user_context(request)).user_id
+
+
 # ── Job lifecycle ─────────────────────────────────────────────────────
 
 
@@ -77,11 +91,9 @@ async def create_job(request: Request, config: TransferJobCreate):
         raise HTTPException(400, f"Target account ({target_account}) not logged in")
 
     engine = await _get_engine(request)
-    # A hosted job is recorded under its user; a single-user instance has no owner.
-    owner = None if get_settings().single_user_mode else (await get_user_context(request)).user_id
 
     try:
-        job_id = await engine.start(config, owner_user_id=owner)
+        job_id = await engine.start(config, owner_user_id=await _owner(request))
     except RuntimeError as e:
         raise HTTPException(409, str(e))
 
@@ -153,7 +165,90 @@ async def get_status(request: Request):
         "job_id": engine.job_id,
         "status": engine.status.value if engine.status else "idle",
         "progress": engine.progress.model_dump() if engine.progress else None,
+        "interrupted": None if engine.is_running else await _interrupted_job(request),
     }
+
+
+# ── Jobs cut short by a server restart ───────────────────────────────
+
+
+async def _interrupted_job(request: Request) -> dict | None:
+    """The caller's most recent interrupted job, as the dashboard shows it."""
+    db = await get_db()
+    try:
+        row = await get_interrupted_transfer(db, await _owner(request))
+    finally:
+        await db.close()
+    if row is None:
+        return None
+    return {
+        "job_id": row["id"],
+        "source_chat_id": row["source_chat_id"],
+        "mode": row["mode"],
+        "transferred_count": row["transferred_count"],
+        "total_messages": row["total_messages"],
+        "interrupted_at": row["updated_at"],
+    }
+
+
+@router.post("/interrupted/{job_id}/continue")
+async def continue_interrupted_job(request: Request, job_id: str):
+    """Start a new job with an interrupted job's settings; it skips what was already transferred."""
+    from ..telegram_client import opposite_account
+
+    sm = await resolve_session_manager(request)
+    engine = await _get_engine(request)
+    owner = await _owner(request)
+    if engine.is_running:
+        raise HTTPException(409, "A transfer is already in progress")
+
+    db = await get_db()
+    try:
+        row = await get_interrupted_transfer_by_id(db, job_id, owner)
+        if row is None:
+            raise HTTPException(404, "No interrupted transfer with this id")
+        config = TransferJobCreate.model_validate_json(row["config_json"])
+
+        source_account = config.source_account
+        target_account = opposite_account(source_account)
+        for account in (source_account, target_account):
+            if not await sm.is_authorized(account):
+                raise HTTPException(400, f"Account ({account}) not logged in")
+        # The job's records are only valid for the Telegram accounts it ran with.
+        if row["source_account_id"] is not None and (
+            await sm.get_account_id(source_account) != row["source_account_id"]
+            or await sm.get_account_id(target_account) != row["dest_account_id"]
+        ):
+            raise HTTPException(
+                409, "This transfer was started with different Telegram accounts than the ones logged in now"
+            )
+
+        if not await close_interrupted_transfer(db, job_id, owner, "continued"):
+            raise HTTPException(404, "No interrupted transfer with this id")
+        try:
+            new_job_id = await engine.start(config, owner_user_id=owner)
+        except BaseException:
+            # The new job did not start: leave the old one on offer.
+            await db.execute("UPDATE transfers SET status = 'interrupted' WHERE id = ?", (job_id,))
+            await db.commit()
+            raise
+    finally:
+        await db.close()
+
+    return {"job_id": new_job_id}
+
+
+@router.post("/interrupted/{job_id}/discard")
+async def discard_interrupted_job(request: Request, job_id: str):
+    """Stop offering an interrupted job. Its record of what was transferred is kept."""
+    db = await get_db()
+    try:
+        discarded = await close_interrupted_transfer(db, job_id, await _owner(request), "cancelled")
+    finally:
+        await db.close()
+    if not discarded:
+        raise HTTPException(404, "No interrupted transfer with this id")
+    return {"status": "discarded"}
 
 
 # ── Estimation & target chats ────────────────────────────────────────

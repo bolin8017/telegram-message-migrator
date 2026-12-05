@@ -51,11 +51,10 @@ export function describeTransferDuration(count: number, mode: 'forward' | 'copy'
   const lastBatch = count - fullDays * pace.daily_cap;
   const total = formatDuration(fullDays * DAY + lastBatch * perMessage);
   const visit =
-    pace.session_days != null
-      ? ` or if you do not open this site for ${pace.session_days} days`
-      : '';
+    pace.session_days != null ? ` The job ends if you do not open this site for ${pace.session_days} days.` : '';
   return (
     `At most ${pace.daily_cap.toLocaleString()} messages are sent per day, so this takes ${qualifier} ${total}. ` +
-    `The job waits for each new day and continues by itself. It stops if the server restarts${visit}.`
+    'The job waits for each new day and continues by itself. ' +
+    `After a server restart it waits for you to continue it from this page.${visit}`
   );
 }

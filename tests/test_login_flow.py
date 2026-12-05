@@ -47,7 +47,11 @@ def _telegram_client(*, authorized: bool = False) -> MagicMock:
     async def sign_in(*args, **kwargs):
         state["authorized"] = True
 
+    async def log_out():
+        state["authorized"] = False
+
     client.sign_in = AsyncMock(side_effect=sign_in)
+    client.log_out = AsyncMock(side_effect=log_out)
     client.is_user_authorized = AsyncMock(side_effect=lambda: state["authorized"])
     me = MagicMock()
     me.id = 111
@@ -142,6 +146,30 @@ async def test_completed_login_is_stored_in_the_callers_session(multi_app, teleg
             "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
         )
         assert (await cursor.fetchone())[0] is not None
+
+
+async def test_a_login_that_cannot_be_stored_is_undone(multi_app, telegram):
+    """Either the login is in the session row, or the account is not logged in."""
+    from app import database
+
+    async def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    async with _http(multi_app) as http:
+        await _setup(http)
+        await http.post("/api/auth/send-code/account_a", json={"phone": PHONE})
+        working = database.update_session_data
+        database.update_session_data = broken
+        try:
+            resp = await http.post("/api/auth/submit-code/account_a", json={"code": "12345"})
+        finally:
+            database.update_session_data = working
+        status = await http.get("/api/auth/status")
+
+    assert resp.status_code == 500
+    assert "could not be saved" in resp.json()["detail"]
+    assert status.json()["account_a"] is None
+    telegram[0][2].log_out.assert_awaited_once()
 
 
 async def test_asking_for_a_code_again_replaces_the_login_in_progress(multi_app, telegram):

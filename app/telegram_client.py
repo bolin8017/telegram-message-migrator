@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from telethon import TelegramClient
+from telethon import TelegramClient, errors
 from telethon.sessions import SQLiteSession
 
 _CONNECT_TIMEOUT = 10.0  # seconds
@@ -162,8 +162,37 @@ class SessionManager:
         self._clients.clear()
         self._pending_logins.clear()
 
-    async def ensure_relay_group(self, db=None, user_token: str | None = None):
-        """Return (relay_entity_a, relay_entity_b), creating the group if needed."""
+    async def _relay_key(self) -> str | None:
+        """What a relay group belongs to: the pair of Telegram accounts using it."""
+        account_a = await self.get_account_id("account_a")
+        account_b = await self.get_account_id("account_b")
+        if account_a is None or account_b is None:
+            return None
+        return f"{account_a}:{account_b}"
+
+    async def relay_group_created_at(self) -> str | None:
+        """When this account pair's relay group was created, or None if it has none."""
+        from .database import get_db, get_relay_group
+
+        key = await self._relay_key()
+        if key is None:
+            return None
+        db = await get_db()
+        try:
+            record = await get_relay_group(db, key)
+        finally:
+            await db.close()
+        return record["created_at"] if record else None
+
+    async def ensure_relay_group(self):
+        """Return (relay_entity_a, relay_entity_b), creating the group if needed.
+
+        The group is remembered in the database under the account pair, so a
+        later SessionManager for the same two accounts (after a restart, or in
+        another browser session) finds it instead of creating one more.
+        """
+        from .database import delete_relay_group_record, get_db, get_relay_group, save_relay_group
+
         async with self._relay_lock:
             if self._relay_entity_a and self._relay_entity_b:
                 return self._relay_entity_a, self._relay_entity_b
@@ -172,72 +201,75 @@ class SessionManager:
             dest = self._clients.get("account_b")
             if not source or not dest:
                 raise RuntimeError("Both accounts must be connected")
+            key = await self._relay_key()
+            if key is None:
+                raise RuntimeError("Both accounts must be logged in")
 
-            # Try loading from DB
-            if db and user_token and self._relay_group_id is None:
-                from .database import get_relay_group
-
-                record = await get_relay_group(db, user_token)
-                if record:
-                    self._relay_group_id = record["group_id"]
-
-            # Verify existing group is accessible
-            if self._relay_group_id:
-                try:
-                    self._relay_entity_a = await source.get_entity(self._relay_group_id)
-                    self._relay_entity_b = await dest.get_entity(self._relay_group_id)
-                    return self._relay_entity_a, self._relay_entity_b
-                except Exception:
-                    self._relay_group_id = None
-                    self._relay_entity_a = None
-                    self._relay_entity_b = None
-                    if db and user_token:
-                        from .database import delete_relay_group_record
-
-                        await delete_relay_group_record(db, user_token)
-
-            # Create new supergroup
-            from telethon.tl.functions.channels import CreateChannelRequest
-            from telethon.tl.functions.messages import (
-                ExportChatInviteRequest,
-                ImportChatInviteRequest,
-            )
-
-            from .config import get_settings
-
-            s = get_settings()
-            result = await source.__call__(CreateChannelRequest(title=s.relay_group_title, about="", megagroup=True))
-            group_id = result.chats[0].id
-            self._relay_group_id = group_id
-
-            entity_a = await source.get_entity(group_id)
-            invite = await source.__call__(ExportChatInviteRequest(entity_a))
-
-            invite_hash = invite.link.split("/")[-1]
-            if invite_hash.startswith("+"):
-                invite_hash = invite_hash[1:]
+            db = await get_db()
             try:
-                await dest.__call__(ImportChatInviteRequest(invite_hash))
-            except Exception:
+                if self._relay_group_id is None:
+                    record = await get_relay_group(db, key)
+                    if record:
+                        self._relay_group_id = record["group_id"]
+
+                # Verify existing group is accessible
+                if self._relay_group_id:
+                    try:
+                        self._relay_entity_a = await source.get_entity(self._relay_group_id)
+                        self._relay_entity_b = await dest.get_entity(self._relay_group_id)
+                        return self._relay_entity_a, self._relay_entity_b
+                    except (ValueError, errors.RPCError):
+                        _log.info("Relay group %s is no longer reachable; creating a new one", self._relay_group_id)
+                        self._relay_group_id = None
+                        self._relay_entity_a = None
+                        self._relay_entity_b = None
+                        await delete_relay_group_record(db, key)
+
+                # Create new supergroup
+                from telethon.tl.functions.channels import CreateChannelRequest
+                from telethon.tl.functions.messages import (
+                    ExportChatInviteRequest,
+                    ImportChatInviteRequest,
+                )
+
+                from .config import get_settings
+
+                s = get_settings()
+                result = await source.__call__(
+                    CreateChannelRequest(title=s.relay_group_title, about="", megagroup=True)
+                )
+                group_id = result.chats[0].id
+                self._relay_group_id = group_id
+                # Record it before the join: if that fails, the group already
+                # exists and the next attempt must find it, not make another.
+                await save_relay_group(db, key, group_id)
+
+                entity_a = await source.get_entity(group_id)
                 invite = await source.__call__(ExportChatInviteRequest(entity_a))
+
                 invite_hash = invite.link.split("/")[-1]
                 if invite_hash.startswith("+"):
                     invite_hash = invite_hash[1:]
-                await dest.__call__(ImportChatInviteRequest(invite_hash))
+                try:
+                    await dest.__call__(ImportChatInviteRequest(invite_hash))
+                except errors.RPCError:
+                    invite = await source.__call__(ExportChatInviteRequest(entity_a))
+                    invite_hash = invite.link.split("/")[-1]
+                    if invite_hash.startswith("+"):
+                        invite_hash = invite_hash[1:]
+                    await dest.__call__(ImportChatInviteRequest(invite_hash))
 
-            self._relay_entity_a = entity_a
-            self._relay_entity_b = await dest.get_entity(group_id)
+                self._relay_entity_a = entity_a
+                self._relay_entity_b = await dest.get_entity(group_id)
+                return self._relay_entity_a, self._relay_entity_b
+            finally:
+                await db.close()
 
-            if db and user_token:
-                from .database import save_relay_group
+    async def delete_relay_group(self) -> None:
+        """Delete the relay group from Telegram and forget it, here and in the database."""
+        from .database import delete_relay_group_record, get_db
 
-                await save_relay_group(db, user_token, group_id)
-
-            return self._relay_entity_a, self._relay_entity_b
-
-    async def delete_relay_group(self, db=None, user_token: str | None = None) -> None:
-        """Delete the relay group from Telegram and clear all state."""
-        telegram_deleted = True
+        key = await self._relay_key()
         if self._relay_group_id and self._relay_entity_a:
             try:
                 from telethon.tl.functions.channels import DeleteChannelRequest
@@ -246,27 +278,22 @@ class SessionManager:
                 if source:
                     await source.__call__(DeleteChannelRequest(self._relay_entity_a))
             except Exception:
-                _log.warning(
-                    "Failed to delete relay group %s from Telegram — group may be orphaned",
+                _log.error(
+                    "Failed to delete relay group %s from Telegram; it is left behind in the account",
                     self._relay_group_id,
                     exc_info=True,
                 )
-                telegram_deleted = False
-
-        if not telegram_deleted:
-            _log.error(
-                "Relay group %s still exists on Telegram but local references will be cleared",
-                self._relay_group_id,
-            )
 
         self._relay_group_id = None
         self._relay_entity_a = None
         self._relay_entity_b = None
 
-        if db and user_token:
-            from .database import delete_relay_group_record
-
-            await delete_relay_group_record(db, user_token)
+        if key is not None:
+            db = await get_db()
+            try:
+                await delete_relay_group_record(db, key)
+            finally:
+                await db.close()
 
     async def cleanup_relay_messages(self, message_ids: list[int]) -> None:
         """Best-effort batch delete messages from the relay group."""

@@ -108,7 +108,7 @@ Run backend and frontend in separate terminals during development.
 ## Security
 
 - **Encryption**: Telegram sessions encrypted at rest with AES-256-GCM; per-user keys derived via HKDF
-- **No message storage**: messages are streamed through the server, never persisted
+- **No message content is stored**: messages are streamed through the server, never persisted. To draw the calendar, the app caches which days of a month have messages in a chat (dates only, keyed by Telegram account id); the cache is removed on logout and on "delete my data", and in multi-user mode after the session lifetime
 - **Open source**: full codebase available for audit
 - **Vulnerability reports**: see [SECURITY.md](SECURITY.md)
 

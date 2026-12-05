@@ -429,7 +429,16 @@ async def submit_2fa(request: Request, account: AccountKey, body: Submit2FAReque
 @router.post("/logout/{account}")
 async def logout(request: Request, account: AccountKey):
     """Log out and delete session for the specified account."""
+    from ..database import delete_cached_message_dates, get_db
+
     sm = await _optional_session_manager(request)
     if sm is not None and await sm.is_authorized(account):
+        account_id = await sm.get_account_id(account)
         await sm.get_client(account).log_out()
+        if account_id is not None:
+            db = await get_db()
+            try:
+                await delete_cached_message_dates(db, [str(account_id)])
+            finally:
+                await db.close()
     return {"status": "ok"}

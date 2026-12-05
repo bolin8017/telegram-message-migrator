@@ -87,6 +87,16 @@ class SessionManager:
             await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         return await client.is_user_authorized()
 
+    async def get_account_id(self, account: AccountKey) -> int | None:
+        """Telegram user id of the logged-in account, or None if not logged in.
+
+        Telethon keeps the id after login, so this costs no request once known.
+        """
+        if not await self.is_authorized(account):
+            return None
+        me = await self.get_client(account).get_me(input_peer=True)
+        return me.user_id if me else None
+
     async def get_user_info(self, account: AccountKey) -> dict | None:
         if not await self.is_authorized(account):
             return None

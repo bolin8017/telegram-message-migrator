@@ -227,10 +227,17 @@ async def message_dates(
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
 
+    # The cache is keyed by the Telegram account that read the dates, never by
+    # the slot name: different users' accounts can share a chat id.
+    account_id = await sm.get_account_id(account)
+    if account_id is None:
+        raise HTTPException(status_code=401, detail="Not logged in.")
+    owner = str(account_id)
+
     # Check cache first
     db = await get_db()
     try:
-        cached = await get_cached_message_dates(db, account, chat_id, year, month)
+        cached = await get_cached_message_dates(db, owner, chat_id, year, month)
         if cached is not None:
             return {"dates": cached}
 
@@ -247,7 +254,7 @@ async def message_dates(
                 dates_set.add(msg.date.strftime("%Y-%m-%d"))
 
         dates = sorted(dates_set)
-        await set_cached_message_dates(db, account, chat_id, year, month, dates)
+        await set_cached_message_dates(db, owner, chat_id, year, month, dates)
         return {"dates": dates}
     finally:
         await db.close()

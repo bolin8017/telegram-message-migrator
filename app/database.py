@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS relay_groups (
 );
 """
 
+# `account` holds the Telegram user id (as text) of the account that read the
+# dates. It is the cache's owner: two accounts can have a chat with the same id.
 _CHAT_DATE_CACHE_TABLE = """
 CREATE TABLE IF NOT EXISTS chat_date_cache (
     account TEXT NOT NULL,
@@ -105,6 +107,9 @@ async def init_db() -> None:
             await db.executescript(_MULTI_USER_TABLES)
             await db.executescript(_RELAY_GROUPS_TABLE)
             await db.executescript(_CHAT_DATE_CACHE_TABLE)
+        # Rows written before the cache was keyed by Telegram user id used the
+        # slot name as owner; they can no longer be attributed to an account.
+        await db.execute("DELETE FROM chat_date_cache WHERE account IN ('account_a', 'account_b')")
         await db.commit()
     finally:
         await db.close()
@@ -436,7 +441,7 @@ async def delete_relay_group_record(db: aiosqlite.Connection, user_token: str) -
 
 async def get_cached_message_dates(
     db: aiosqlite.Connection,
-    account: str,
+    owner: str,
     chat_id: int,
     year: int,
     month: int,
@@ -445,7 +450,7 @@ async def get_cached_message_dates(
     """Return cached dates or None if cache miss / stale."""
     cursor = await db.execute(
         "SELECT dates_json, cached_at FROM chat_date_cache WHERE account=? AND chat_id=? AND year=? AND month=?",
-        (account, chat_id, year, month),
+        (owner, chat_id, year, month),
     )
     row = await cursor.fetchone()
     if not row:
@@ -461,7 +466,7 @@ async def get_cached_message_dates(
 
 async def set_cached_message_dates(
     db: aiosqlite.Connection,
-    account: str,
+    owner: str,
     chat_id: int,
     year: int,
     month: int,
@@ -472,6 +477,20 @@ async def set_cached_message_dates(
            VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(account, chat_id, year, month) DO UPDATE SET
              dates_json=excluded.dates_json, cached_at=excluded.cached_at""",
-        (account, chat_id, year, month, json.dumps(dates), _now()),
+        (owner, chat_id, year, month, json.dumps(dates), _now()),
     )
     await db.commit()
+
+
+async def delete_cached_message_dates(db: aiosqlite.Connection, owners: list[str]) -> None:
+    """Remove every cached date list read by the given Telegram accounts."""
+    for owner in owners:
+        await db.execute("DELETE FROM chat_date_cache WHERE account = ?", (owner,))
+    await db.commit()
+
+
+async def cleanup_message_date_cache(db: aiosqlite.Connection, max_age: timedelta) -> int:
+    cutoff = (datetime.now(UTC) - max_age).isoformat()
+    cursor = await db.execute("DELETE FROM chat_date_cache WHERE cached_at < ?", (cutoff,))
+    await db.commit()
+    return cursor.rowcount

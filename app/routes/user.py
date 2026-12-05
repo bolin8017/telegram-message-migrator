@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from ..database import delete_user_session, get_db
+from ..database import delete_cached_message_dates, delete_user_session, get_db
 from ..middleware import hash_token, require_multi_user
 from ..user_context import UserContext, remove_context
 
@@ -43,10 +43,14 @@ async def delete_user_data(ctx: UserContext = Depends(require_multi_user)):
         except Exception:
             logger.warning("Failed to delete relay group during user data deletion", exc_info=True)
 
-    # Step 3: Log out Telegram sessions
+    # Step 3: Log out Telegram sessions (remember whose cached data to delete)
+    cache_owners: list[str] = []
     if ctx.session_manager:
         for account in ("account_a", "account_b"):
             try:
+                account_id = await ctx.session_manager.get_account_id(account)
+                if account_id is not None:
+                    cache_owners.append(str(account_id))
                 if await ctx.session_manager.is_authorized(account):
                     client = ctx.session_manager.get_client(account)
                     await client.log_out()
@@ -58,6 +62,7 @@ async def delete_user_data(ctx: UserContext = Depends(require_multi_user)):
     db = await get_db()
     try:
         await delete_user_session(db, hash_token(token))
+        await delete_cached_message_dates(db, cache_owners)
     finally:
         await db.close()
 

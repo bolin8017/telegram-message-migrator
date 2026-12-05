@@ -77,6 +77,7 @@ async def cleanup_sessions(settings) -> None:
     """
     from .database import (
         cleanup_expired_sessions,
+        cleanup_message_date_cache,
         cleanup_unfinished_sessions,
         get_db,
         get_session_token_hashes,
@@ -98,6 +99,8 @@ async def cleanup_sessions(settings) -> None:
         if deleted:
             log.info("Cleaned up %d expired sessions", deleted)
         alive = await get_session_token_hashes(db)
+        # Cached message dates may not outlive the sessions that produced them.
+        await cleanup_message_date_cache(db, timedelta(days=settings.session_expiry_days))
     finally:
         await db.close()
 

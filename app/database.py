@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
@@ -121,6 +122,22 @@ _MIGRATIONS: list[list[str]] = [
     [
         "ALTER TABLE user_sessions ADD COLUMN key_id INTEGER",
         "UPDATE user_sessions SET key_id = user_id",
+    ],
+    # 3: chat_date_cache.tz — cached days are counted in the user's time zone,
+    #    so the zone is part of the key. The old rows were UTC days under no
+    #    stated zone; it is a cache, so it is rebuilt rather than converted.
+    [
+        "DROP TABLE chat_date_cache",
+        """CREATE TABLE chat_date_cache (
+               account TEXT NOT NULL,
+               chat_id INTEGER NOT NULL,
+               year INTEGER NOT NULL,
+               month INTEGER NOT NULL,
+               tz TEXT NOT NULL,
+               dates_json TEXT NOT NULL,
+               cached_at TEXT NOT NULL,
+               PRIMARY KEY (account, chat_id, year, month, tz)
+           )""",
     ],
 ]
 
@@ -499,18 +516,25 @@ async def get_cached_message_dates(
     chat_id: int,
     year: int,
     month: int,
+    tz: str,
     max_age_hours: int = 1,
 ) -> list[str] | None:
-    """Return cached dates or None if cache miss / stale."""
+    """Return cached dates or None if cache miss / stale.
+
+    A past month never changes; the current month (in *tz*) goes stale after
+    *max_age_hours*.
+    """
     cursor = await db.execute(
-        "SELECT dates_json, cached_at FROM chat_date_cache WHERE account=? AND chat_id=? AND year=? AND month=?",
-        (owner, chat_id, year, month),
+        """SELECT dates_json, cached_at FROM chat_date_cache
+           WHERE account=? AND chat_id=? AND year=? AND month=? AND tz=?""",
+        (owner, chat_id, year, month, tz),
     )
     row = await cursor.fetchone()
     if not row:
         return None
     now = datetime.now(UTC)
-    is_current_month = year == now.year and month == now.month
+    local_now = now.astimezone(ZoneInfo(tz))
+    is_current_month = year == local_now.year and month == local_now.month
     if is_current_month:
         cached_at = datetime.fromisoformat(row["cached_at"])
         if (now - cached_at) > timedelta(hours=max_age_hours):
@@ -524,14 +548,15 @@ async def set_cached_message_dates(
     chat_id: int,
     year: int,
     month: int,
+    tz: str,
     dates: list[str],
 ) -> None:
     await db.execute(
-        """INSERT INTO chat_date_cache (account, chat_id, year, month, dates_json, cached_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(account, chat_id, year, month) DO UPDATE SET
+        """INSERT INTO chat_date_cache (account, chat_id, year, month, tz, dates_json, cached_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(account, chat_id, year, month, tz) DO UPDATE SET
              dates_json=excluded.dates_json, cached_at=excluded.cached_at""",
-        (owner, chat_id, year, month, json.dumps(dates), _now()),
+        (owner, chat_id, year, month, tz, json.dumps(dates), _now()),
     )
     await db.commit()
 

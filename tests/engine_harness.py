@@ -111,7 +111,8 @@ class FakeAccounts:
             }
         )
         yielded = 0
-        for msg in sorted(self.messages, key=lambda m: m.id, reverse=True):
+        oldest_first = bool(kwargs.get("reverse"))
+        for msg in sorted(self.messages, key=lambda m: m.id, reverse=not oldest_first):
             if limit is not None and yielded >= limit:
                 return
             if offset_date is not None and msg.date >= offset_date:

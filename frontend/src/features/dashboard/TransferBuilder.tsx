@@ -8,6 +8,7 @@ import { createJob, estimateCount, getTargetChats } from '../../api/transfer';
 import { listMessages } from '../../api/chats';
 import { useTransferStore } from '../../stores/transferStore';
 import { ApiError } from '../../api/client';
+import { endOfLocalDay, startOfLocalDay } from '../../utils/localDay';
 import type {
   AccountKey,
   ChatInfo,
@@ -80,13 +81,10 @@ export default function TransferBuilder() {
   const targetChats = targetChatsData?.chats ?? [];
 
   // ── Estimate query ───────────────────────────────
-  // Format as ISO date string with UTC midnight for backend datetime parsing
-  const dateFromStr = dateRange.from
-    ? `${dateRange.from.getFullYear()}-${String(dateRange.from.getMonth() + 1).padStart(2, '0')}-${String(dateRange.from.getDate()).padStart(2, '0')}T00:00:00Z`
-    : undefined;
-  const dateToStr = dateRange.to
-    ? `${dateRange.to.getFullYear()}-${String(dateRange.to.getMonth() + 1).padStart(2, '0')}-${String(dateRange.to.getDate()).padStart(2, '0')}T23:59:59Z`
-    : undefined;
+  // The picked days are days in the user's time zone; send the instants at
+  // which they start and end there.
+  const dateFromStr = dateRange.from ? startOfLocalDay(dateRange.from) : undefined;
+  const dateToStr = dateRange.to ? endOfLocalDay(dateRange.to) : undefined;
 
   const { data: estimateData, isFetching: estimateFetching } = useQuery({
     queryKey: ['transferEstimate', selectedChat?.id, sourceAccount, dateFromStr, dateToStr],

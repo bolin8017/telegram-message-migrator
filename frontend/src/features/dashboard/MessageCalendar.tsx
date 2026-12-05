@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { DayPicker } from 'react-day-picker';
 import { useQuery } from '@tanstack/react-query';
 import { getMessageDates, getDateRange } from '../../api/chats';
+import { userTimeZone } from '../../utils/localDay';
 import type { AccountKey } from '../../types/api';
 import 'react-day-picker/style.css';
 
@@ -26,18 +27,20 @@ export default function MessageCalendar({
 }: MessageCalendarProps) {
   const year = month.getFullYear();
   const monthNum = month.getMonth() + 1;
+  // The calendar shows the user's own days, so the server counts them in this zone.
+  const tz = userTimeZone();
 
   // Fetch date range (earliest/latest)
   const { data: dateRange } = useQuery({
-    queryKey: ['dateRange', account, chatId],
-    queryFn: () => getDateRange(account, chatId),
+    queryKey: ['dateRange', account, chatId, tz],
+    queryFn: () => getDateRange(account, chatId, tz),
     staleTime: 10 * 60 * 1000,
   });
 
   // Fetch message dates for current month
   const { data: messageDatesData, isLoading } = useQuery({
-    queryKey: ['messageDates', account, chatId, year, monthNum],
-    queryFn: () => getMessageDates(account, chatId, year, monthNum),
+    queryKey: ['messageDates', account, chatId, year, monthNum, tz],
+    queryFn: () => getMessageDates(account, chatId, year, monthNum, tz),
     staleTime: 10 * 60 * 1000,
   });
 

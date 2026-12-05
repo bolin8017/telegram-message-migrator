@@ -141,8 +141,8 @@ async def test_rows_keyed_by_slot_name_are_dropped_at_startup(multi_app):
 
     db = await get_db()
     try:
-        await set_cached_message_dates(db, "account_a", CHAT_ID, 2026, 3, ["2026-03-14"])
-        await set_cached_message_dates(db, "1001", CHAT_ID, 2026, 3, ["2026-03-14"])
+        await set_cached_message_dates(db, "account_a", CHAT_ID, 2026, 3, "UTC", ["2026-03-14"])
+        await set_cached_message_dates(db, "1001", CHAT_ID, 2026, 3, "UTC", ["2026-03-14"])
     finally:
         await db.close()
 

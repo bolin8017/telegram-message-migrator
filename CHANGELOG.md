@@ -14,7 +14,7 @@ Upgrade notes:
 
 - **Security:** read the "Security" section if your copy is reachable by other people or runs in multi-user mode.
 - **Docker self-hosters:** the app is no longer reachable from other machines by default. See the first entry under "Changed".
-- **Database:** the schema is upgraded automatically at startup (to version 4). Take a backup first; an older image refuses to start on the upgraded database (see `OPERATIONS.md`, "Rolling back").
+- **Database:** the schema is upgraded automatically at startup (to version 4). Take a backup first: going back to 0.3.0 needs it. The 0.3.0 image does not notice the newer schema; it starts, and then fails when it writes the calendar cache. From 0.3.1 on, an image that is older than the database refuses to start (see `OPERATIONS.md`, "Rolling back").
 - **Production deploys:** run the `caddy reload` step now listed in `OPERATIONS.md`, or use `scripts/deploy.sh`.
 - **Multi-user instances:** server-side `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` are no longer used; each user logs in with the credentials they enter.
 

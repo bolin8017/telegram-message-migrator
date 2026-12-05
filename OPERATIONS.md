@@ -88,12 +88,20 @@ This needs a `docker-compose.yml` that has `${APP_TAG:-latest}`. Check with
 if it is missing.
 
 The database records its schema version (`PRAGMA user_version`) and the app
-upgrades it on startup. An image older than the database refuses to start
-with `SchemaVersionError: Database schema version N is newer than this build
-supports`. So when rolling back across a schema change, restore the DB from a
-backup taken before the upgrade (see "Restore" below), then start the pinned
-image. Take a backup before any deploy whose changelog mentions a schema
-change.
+upgrades it on startup. When rolling back across a schema change, restore the
+DB from a backup taken before the upgrade (see "Restore" below), then start
+the pinned image. Take a backup before any deploy whose changelog mentions a
+schema change.
+
+What happens if you skip the restore depends on the image you roll back to:
+
+| Rolling back to | On a database with a newer schema |
+|---|---|
+| 0.3.1 or later | refuses to start: `SchemaVersionError: Database schema version N is newer than this build supports` |
+| 0.3.0 or earlier | starts without complaint (it has no version check) and then misbehaves; measured against a version-4 database, its calendar cache write fails with `OperationalError` while transfers still record |
+
+Columns: the image version you pin with `APP_TAG`; what that image does when
+it opens a database that a newer image has already upgraded.
 
 ---
 

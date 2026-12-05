@@ -17,14 +17,20 @@ const MAX_BACKOFF = 30_000;
 const MAX_RETRIES = 10;
 
 export function useSSE({ url, events, onError, onOpen, closeOn }: UseSSEOptions) {
+  // Latest handlers, read at dispatch time, so a re-render with new callbacks
+  // does not tear down and reopen the connection. Updated in an effect (refs
+  // must not be written during render); it is declared before the connecting
+  // effect, so the refs are current when the connection opens.
   const eventsRef = useRef(events);
-  eventsRef.current = events;
   const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
   const onOpenRef = useRef(onOpen);
-  onOpenRef.current = onOpen;
   const closeOnRef = useRef(closeOn);
-  closeOnRef.current = closeOn;
+  useEffect(() => {
+    eventsRef.current = events;
+    onErrorRef.current = onError;
+    onOpenRef.current = onOpen;
+    closeOnRef.current = closeOn;
+  });
 
   useEffect(() => {
     if (!url) return;

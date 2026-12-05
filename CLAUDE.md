@@ -26,6 +26,7 @@ make frontend-install # Install frontend dependencies
 make frontend-dev     # Start Vite dev server on port 5173
 make frontend-build   # Build frontend to app/static/dist/
 make frontend-test    # Run frontend tests
+make frontend-lint    # Lint frontend code (ESLint; warnings fail)
 
 # Or directly:
 pip install -e .

@@ -43,8 +43,8 @@ make format   # auto-format code
 
 ## PR Checklist
 
-- [ ] `make lint` passes
-- [ ] `make test` passes
+- [ ] `make lint` and `make frontend-lint` pass
+- [ ] `make test` and `make frontend-test` pass
 - [ ] CLAUDE.md / README.md updated if needed
 - [ ] No secrets committed
 

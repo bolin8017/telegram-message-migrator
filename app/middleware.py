@@ -1,5 +1,6 @@
 """Session cookie middleware — glue between HTTP requests and UserContext."""
 
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -7,7 +8,7 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
 
-from .user_context import UserContext, get_context, register_context
+from .user_context import UserContext, get_context, register_context, remove_context
 
 logger = logging.getLogger(__name__)
 
@@ -42,38 +43,52 @@ def extract_ip_prefix(ip: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Mode-aware SessionManager resolver (shared by transfer & live routes)
+# Caller resolution — the one place that answers "who is calling?"
 # ---------------------------------------------------------------------------
 
+# token -> lock, so that concurrent requests arriving right after a restart
+# rebuild a context once instead of once per request.
+_rebuild_locks: dict[str, asyncio.Lock] = {}
 
-def resolve_session_manager(request: Request):
-    """Return the user's SessionManager based on operating mode.
 
-    In SINGLE_USER_MODE the global SessionManager lives on ``app.state``.
-    In multi-user mode the SessionManager is retrieved from the user's context
-    via the ``session_id`` cookie.
+async def get_user_context(request: Request) -> UserContext:
+    """Resolve the caller's :class:`UserContext` in either operating mode.
+
+    Single-user mode has one implicit user whose objects live on
+    ``app.state``. Multi-user mode resolves the ``session_id`` cookie,
+    rebuilding the context from the database when it is not in memory
+    (after a restart), then applies the session binding and records
+    activity.
 
     Raises:
-        HTTPException(401): If no valid session is found in multi-user mode.
+        HTTPException(401): No cookie, unknown or expired session, or the
+            session binding no longer matches (multi-user mode only).
     """
     from .config import get_settings
 
-    s = get_settings()
-    if s.single_user_mode:
-        return request.app.state.session_manager
-    token = request.cookies.get("session_id")
-    ctx = get_context(token) if token else None
-    if not ctx:
-        raise HTTPException(401, "Not authenticated")
+    if get_settings().single_user_mode:
+        state = request.app.state
+        return UserContext(
+            user_id=0,
+            session_token="",
+            session_manager=state.session_manager,
+            engine=getattr(state, "engine", None),
+            live_forwarder=getattr(state, "live_forwarder", None),
+        )
+    return await require_user(request)
+
+
+async def resolve_session_manager(request: Request):
+    """Return the caller's SessionManager.
+
+    Raises:
+        HTTPException(401): See :func:`get_user_context`.
+        HTTPException(400): The session exists but has no SessionManager yet.
+    """
+    ctx = await get_user_context(request)
     if ctx.session_manager is None:
         raise HTTPException(400, "Session incomplete. Please complete login.")
-    check_session_binding(ctx, request)
     return ctx.session_manager
-
-
-# ---------------------------------------------------------------------------
-# FastAPI dependency
-# ---------------------------------------------------------------------------
 
 
 async def require_multi_user(request: Request) -> UserContext:
@@ -91,34 +106,61 @@ async def require_multi_user(request: Request) -> UserContext:
 
 
 async def require_user(request: Request) -> UserContext:
-    """FastAPI dependency — resolve the current user from the session cookie.
-
-    Usage::
-
-        @router.get("/protected")
-        async def protected(ctx: UserContext = Depends(require_user)):
-            ...
+    """Resolve the current multi-user session from the ``session_id`` cookie.
 
     Raises:
-        HTTPException(401): If no cookie, or session cannot be found/rebuilt.
+        HTTPException(401): If no cookie, the session cannot be found or
+            rebuilt, or the session binding does not match.
     """
     token = request.cookies.get("session_id")
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    # Fast path: context is already in the in-memory registry
     ctx = get_context(token)
-    if ctx is not None:
-        check_session_binding(ctx, request)
-        ctx.last_active = datetime.now(UTC)
-        return ctx
-
-    # Slow path: server may have restarted — try to rebuild from DB
-    ctx = await _rebuild_user_context(token)
     if ctx is None:
-        raise HTTPException(status_code=401, detail="Session expired")
+        # Not in memory: the server may have restarted — rebuild from the DB.
+        ctx = await _get_or_rebuild(token, request)
+        if ctx is None:
+            raise HTTPException(status_code=401, detail="Session expired")
 
+    check_session_binding(ctx, request)
+    ctx.last_active = datetime.now(UTC)
     return ctx
+
+
+async def _get_or_rebuild(token: str, request: Request) -> UserContext | None:
+    lock = _rebuild_locks.setdefault(token, asyncio.Lock())
+    try:
+        async with lock:
+            return get_context(token) or await _rebuild_user_context(token, request)
+    finally:
+        if not lock.locked():
+            _rebuild_locks.pop(token, None)
+
+
+def attach_runtime(ctx: UserContext, app) -> None:
+    """Give a context its TransferEngine and LiveForwarder if it lacks them.
+
+    Used after login and after a rebuild, so both paths produce a context
+    that can run transfers.
+    """
+    from .config import get_settings
+    from .live_forwarder import LiveForwarder
+    from .rate_limiter import RateLimiter
+    from .transfer_engine import TransferEngine
+
+    s = get_settings()
+    if ctx.engine is None:
+        ctx.engine = TransferEngine(
+            session_manager=ctx.session_manager,
+            semaphore=getattr(app.state, "semaphore", None),
+            max_messages=s.max_messages_per_job,
+            persist_checkpoints=False,  # multi-user: RAM only
+        )
+    if ctx.live_forwarder is None:
+        ctx.live_forwarder = LiveForwarder(session_manager=ctx.session_manager)
+    if ctx.rate_limiter is None:
+        ctx.rate_limiter = RateLimiter()
 
 
 # ---------------------------------------------------------------------------
@@ -151,18 +193,20 @@ def check_session_binding(ctx: UserContext, request: Request) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _rebuild_user_context(token: str) -> UserContext | None:
+async def _rebuild_user_context(token: str, request: Request) -> UserContext | None:
     """Attempt to rebuild a UserContext from a persisted DB session.
 
     Steps:
     1. Hash token -> look up ``user_sessions`` row in DB.
-    2. Derive encryption key from ``server_secret`` + ``user_id``.
-    3. Decrypt StringSession blobs and credentials.
-    4. Reconnect Telethon client and verify ``is_user_authorized()``.
-    5. Register rebuilt context in the in-memory registry.
+    2. Check the session binding before touching Telegram.
+    3. Derive encryption key from ``server_secret`` + ``user_id``.
+    4. Decrypt StringSession blobs and credentials.
+    5. Reconnect Telethon client and verify ``is_user_authorized()``.
+    6. Attach engine and live forwarder, register in the in-memory registry.
 
     Returns ``None`` on any failure (defensive).
     """
+    sm = None
     try:
         from .config import get_settings
         from .crypto import CryptoError, decrypt, derive_key
@@ -176,6 +220,13 @@ async def _rebuild_user_context(token: str) -> UserContext | None:
             await db.close()
 
         if row is None:
+            return None
+
+        stored_ua = row["user_agent_hash"]
+        if stored_ua and not validate_session_binding(
+            stored_ua, hash_user_agent(request.headers.get("user-agent", ""))
+        ):
+            logger.warning("Session binding mismatch while rebuilding user %d", row["user_id"])
             return None
 
         user_id: int = row["user_id"]
@@ -228,6 +279,7 @@ async def _rebuild_user_context(token: str) -> UserContext | None:
         from .telegram_client import SessionManager
 
         sm = SessionManager(api_id=api_id, api_hash=api_hash)
+        has_login = False
 
         # Reconnect each account that has a saved session blob
         for account, session_str in [("account_a", _session_a_str), ("account_b", _session_b_str)]:
@@ -236,6 +288,7 @@ async def _rebuild_user_context(token: str) -> UserContext | None:
             try:
                 client = sm.get_client(account, session_string=session_str)
                 await client.connect()
+                has_login = True
                 if not await client.is_user_authorized():
                     logger.warning(
                         "Session for user %d account %s is no longer authorized",
@@ -275,10 +328,22 @@ async def _rebuild_user_context(token: str) -> UserContext | None:
             user_agent_hash=row["user_agent_hash"],
             ip_prefix=row["ip_prefix"],
         )
-        register_context(ctx)
+        if has_login:
+            attach_runtime(ctx, request.app)
+        register_context(
+            ctx,
+            max_contexts=settings.max_user_contexts,
+            max_per_user=settings.max_sessions_per_user,
+        )
         logger.info("Rebuilt user context for user %d from DB", user_id)
         return ctx
 
     except Exception:
         logger.exception("Unexpected error rebuilding user context")
+        remove_context(token)
+        if sm is not None:
+            try:
+                await sm.disconnect_all()
+            except Exception:
+                logger.debug("Cleanup disconnect failed after rebuild error", exc_info=True)
         return None

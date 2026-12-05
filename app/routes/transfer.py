@@ -15,7 +15,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from ..config import get_settings
 from ..database import get_db, get_transfer_count, get_transfer_history
-from ..middleware import resolve_session_manager
+from ..middleware import get_user_context, resolve_session_manager
 from ..models import TransferJobCreate
 from ..telegram_client import AccountKey
 
@@ -45,25 +45,13 @@ _TRANSFER_EVENTS = frozenset(
 # ── Mode-aware helpers ────────────────────────────────────────────────
 
 
-def _get_engine(request: Request):
-    """Get the user's TransferEngine based on mode.
+async def _get_engine(request: Request):
+    """Get the caller's TransferEngine.
 
-    Raises HTTPException(400) if the engine is not available (e.g. session
-    upgrade failed after login).
+    Raises HTTPException(400) if the engine is not available (the session
+    has no logged-in account yet).
     """
-    s = get_settings()
-    if s.single_user_mode:
-        engine = request.app.state.engine  # set in main.py lifespan
-    else:
-        token = request.cookies.get("session_id")
-        if not token:
-            raise HTTPException(401, "Not authenticated")
-        from ..user_context import get_context
-
-        ctx = get_context(token)
-        if not ctx:
-            raise HTTPException(401, "Session expired")
-        engine = ctx.engine
+    engine = (await get_user_context(request)).engine
     if engine is None:
         raise HTTPException(400, "Transfer engine not available. Please re-login.")
     return engine
@@ -75,7 +63,7 @@ def _get_engine(request: Request):
 @router.post("/jobs")
 async def create_job(request: Request, config: TransferJobCreate):
     """Create and start a new transfer job."""
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     from ..telegram_client import opposite_account
 
     source_account = config.source_account
@@ -85,7 +73,7 @@ async def create_job(request: Request, config: TransferJobCreate):
     if not await sm.is_authorized(target_account):
         raise HTTPException(400, f"Target account ({target_account}) not logged in")
 
-    engine = _get_engine(request)
+    engine = await _get_engine(request)
 
     try:
         job_id = await engine.start(config)
@@ -98,7 +86,7 @@ async def create_job(request: Request, config: TransferJobCreate):
 @router.get("/progress/{job_id}")
 async def progress_sse(request: Request, job_id: str):
     """SSE endpoint for real-time transfer progress."""
-    engine = _get_engine(request)
+    engine = await _get_engine(request)
     if not engine or engine.job_id != job_id:
         raise HTTPException(403, "Not your job")
 
@@ -131,7 +119,7 @@ async def progress_sse(request: Request, job_id: str):
 @router.post("/jobs/pause")
 async def pause_job(request: Request):
     """Pause the running transfer."""
-    engine = _get_engine(request)
+    engine = await _get_engine(request)
     engine.pause()
     return {"status": "paused"}
 
@@ -139,7 +127,7 @@ async def pause_job(request: Request):
 @router.post("/jobs/resume")
 async def resume_job(request: Request):
     """Resume a paused transfer."""
-    engine = _get_engine(request)
+    engine = await _get_engine(request)
     engine.resume()
     return {"status": "resumed"}
 
@@ -147,7 +135,7 @@ async def resume_job(request: Request):
 @router.post("/jobs/cancel")
 async def cancel_job(request: Request):
     """Cancel the running transfer."""
-    engine = _get_engine(request)
+    engine = await _get_engine(request)
     engine.cancel()
     return {"status": "cancelled"}
 
@@ -155,7 +143,7 @@ async def cancel_job(request: Request):
 @router.get("/status")
 async def get_status(request: Request):
     """Get current engine status (JSON)."""
-    engine = _get_engine(request)
+    engine = await _get_engine(request)
     return {
         "job_id": engine.job_id,
         "status": engine.status.value if engine.status else "idle",
@@ -177,7 +165,7 @@ async def estimate_count(
     """Estimate message count for transfer confirmation preview."""
     from datetime import UTC, datetime
 
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
 
     try:
         authorized = await asyncio.wait_for(sm.is_authorized(source_account), timeout=5.0)
@@ -224,7 +212,7 @@ async def target_chats(
     """List target account chats for target selection (JSON)."""
     from .chats import _dialog_to_chat
 
-    sm = resolve_session_manager(request)
+    sm = await resolve_session_manager(request)
     if not await sm.is_authorized(target_account):
         raise HTTPException(400, f"Target account ({target_account}) not logged in")
 

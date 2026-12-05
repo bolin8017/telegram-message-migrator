@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { logout } from '../../api/auth';
 import { deleteUserData } from '../../api/user';
 import { ApiError } from '../../api/client';

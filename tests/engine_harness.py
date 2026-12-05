@@ -60,16 +60,19 @@ class FakeAccounts:
     """The two account clients as the engine sees them."""
 
     messages: list[Message]
+    dest_sees_source: bool = True  # False: the destination account is not in the source chat
     source: MagicMock = field(default_factory=MagicMock)
     dest: MagicMock = field(default_factory=MagicMock)
     session_manager: MagicMock = field(default_factory=MagicMock)
 
     def __post_init__(self) -> None:
+        self.reads: list[dict] = []  # keyword arguments of every history read
         self.source.iter_messages = self._iter_messages
+        self.source.forward_messages = AsyncMock(side_effect=lambda relay, msg_id, src: MagicMock(id=msg_id + 9000))
         self.source.get_entity = AsyncMock(
             return_value=types.Channel(id=SOURCE_CHAT_ID, title="src", photo=None, date=None)
         )
-        self.dest.get_entity = AsyncMock(return_value="dest-entity")
+        self.dest.get_entity = AsyncMock(side_effect=self._dest_get_entity)
         self.dest.get_me = AsyncMock(return_value="dest-self")
         self.dest.forward_messages = AsyncMock()
         self.dest.send_message = AsyncMock()
@@ -78,11 +81,35 @@ class FakeAccounts:
         self.dest.side_effect = NotImplementedError("raw Telegram request")
         self.session_manager.get_client = lambda account: self.source if account == "account_a" else self.dest
         self.session_manager.cleanup_relay_messages = AsyncMock()
+        self.session_manager.ensure_relay_group = AsyncMock(return_value=("relay-as-a", "relay-as-b"))
 
-    async def _iter_messages(self, chat, *, offset_date: datetime | None = None, **kwargs):
-        """Newest to oldest, like Telegram; ``offset_date`` is an exclusive upper bound."""
+    async def _dest_get_entity(self, chat_id):
+        if chat_id == SOURCE_CHAT_ID and not self.dest_sees_source:
+            raise ValueError("Cannot find any entity corresponding to the source chat")
+        return "dest-entity"
+
+    async def _iter_messages(
+        self,
+        chat,
+        *,
+        offset_date: datetime | None = None,
+        offset_id: int = 0,
+        min_id: int = 0,
+        max_id: int = 0,
+        **kwargs,
+    ):
+        """Newest to oldest, like Telegram. All bounds are exclusive, as in Telethon."""
+        self.reads.append(
+            {"offset_date": offset_date, "offset_id": offset_id, "min_id": min_id, "max_id": max_id, **kwargs}
+        )
         for msg in sorted(self.messages, key=lambda m: m.id, reverse=True):
             if offset_date is not None and msg.date >= offset_date:
+                continue
+            if offset_id and msg.id >= offset_id:
+                continue
+            if max_id and msg.id >= max_id:
+                continue
+            if min_id and msg.id <= min_id:
                 continue
             yield msg
 

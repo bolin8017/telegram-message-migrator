@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -70,6 +70,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Unmount first: an effect still queued when the test body returns (the SSE
+  // connection opens in one) must run while the globals it uses are stubbed.
+  cleanup();
   vi.unstubAllGlobals();
 });
 
@@ -126,5 +129,28 @@ describe('DashboardPage', () => {
     renderDashboard();
 
     expect(await screen.findByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+  });
+
+  it('says so when a finished job left messages untransferred', async () => {
+    getTransferStatus.mockResolvedValue({
+      job_id: 'abc123',
+      status: 'completed',
+      progress: { ...PROGRESS, transferred_count: 50000, remaining_count: 30000, remaining_from: '2026-03-14' },
+    });
+
+    renderDashboard();
+
+    const warning = await screen.findByRole('alert');
+    expect(warning).toHaveTextContent('30,000 newer messages are left');
+    expect(warning).toHaveTextContent('date range starting 2026-03-14');
+  });
+
+  it('shows no shortfall warning for a job that transferred everything', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: 'abc123', status: 'completed', progress: PROGRESS });
+
+    renderDashboard();
+
+    await screen.findByText('Transfer completed!');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

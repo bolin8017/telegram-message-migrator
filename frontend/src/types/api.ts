@@ -103,6 +103,9 @@ export interface TransferProgress {
   last_error: string | null;
   is_rate_limited: boolean;
   rate_limit_wait_seconds: number | null;
+  /** Messages the job's limit left untransferred, and the date of the first of them. */
+  remaining_count?: number;
+  remaining_from?: string | null;
 }
 
 /** Not a Pydantic model — derived from route return shape (app/routes/transfer.py). */

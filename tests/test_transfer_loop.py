@@ -43,15 +43,14 @@ async def test_forward_mode_forwards_every_message_oldest_first():
 
     assert run.accounts.forwarded_ids == [1, 2, 3]
     assert run.engine.status.value == "completed"
-    assert run.events_of("job_completed") == [
-        {
-            "total": 3,
-            "transferred": 3,
-            "failed": 0,
-            "skipped": 0,
-            "elapsed": run.events_of("job_completed")[0]["elapsed"],
-        }
-    ]
+    completed = run.events_of("job_completed")[0]
+    assert {key: completed[key] for key in ("total", "transferred", "failed", "skipped", "remaining")} == {
+        "total": 3,
+        "transferred": 3,
+        "failed": 0,
+        "skipped": 0,
+        "remaining": 0,
+    }
 
 
 async def test_service_messages_are_not_transferred():

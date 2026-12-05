@@ -37,6 +37,8 @@ export default function TransferProgress() {
   const rateLimitWaitSeconds = useTransferStore(
     (s) => s.rateLimitWaitSeconds,
   );
+  const remainingCount = useTransferStore((s) => s.remainingCount);
+  const remainingFrom = useTransferStore((s) => s.remainingFrom);
   const updateProgress = useTransferStore((s) => s.updateProgress);
   const setStatus = useTransferStore((s) => s.setStatus);
   const reset = useTransferStore((s) => s.reset);
@@ -73,9 +75,16 @@ export default function TransferProgress() {
     [updateProgress],
   );
 
-  const handleCompleted = useCallback(() => {
-    setStatus('completed');
-  }, [setStatus]);
+  const handleCompleted = useCallback(
+    (data: unknown) => {
+      const summary = data as { remaining?: number; remaining_from?: string | null } | null;
+      if (summary?.remaining !== undefined) {
+        updateProgress({ remaining_count: summary.remaining, remaining_from: summary.remaining_from ?? null });
+      }
+      setStatus('completed');
+    },
+    [setStatus, updateProgress],
+  );
 
   const handleFailed = useCallback(
     (data: unknown) => {
@@ -180,6 +189,21 @@ export default function TransferProgress() {
               <p className="text-sm">
                 {transferredCount.toLocaleString()} transferred, {failedCount}{' '}
                 failed, {skippedCount} skipped in {formatTime(elapsedSeconds)}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {status === 'completed' && remainingCount > 0 && (
+          <div className="alert alert-warning" role="alert">
+            <div>
+              <p className="font-medium">
+                Not everything was transferred: {remainingCount.toLocaleString()} newer messages are left.
+              </p>
+              <p className="text-sm">
+                This job reached the server&apos;s per-job message limit. To continue, start another
+                transfer of the same chat
+                {remainingFrom ? ` with the date range starting ${remainingFrom}` : ''}.
               </p>
             </div>
           </div>

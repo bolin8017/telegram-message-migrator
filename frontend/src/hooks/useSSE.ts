@@ -5,18 +5,26 @@ interface UseSSEOptions {
   events: Record<string, (data: unknown) => void>;
   onError?: (retriesExhausted: boolean) => void;
   onOpen?: () => void;
+  /**
+   * Events after which the stream is over. The server closes the connection
+   * after them; without this the hook would read that as an error and
+   * reconnect forever.
+   */
+  closeOn?: readonly string[];
 }
 
 const MAX_BACKOFF = 30_000;
 const MAX_RETRIES = 10;
 
-export function useSSE({ url, events, onError, onOpen }: UseSSEOptions) {
+export function useSSE({ url, events, onError, onOpen, closeOn }: UseSSEOptions) {
   const eventsRef = useRef(events);
   eventsRef.current = events;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
+  const closeOnRef = useRef(closeOn);
+  closeOnRef.current = closeOn;
 
   useEffect(() => {
     if (!url) return;
@@ -26,6 +34,7 @@ export function useSSE({ url, events, onError, onOpen }: UseSSEOptions) {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let es: EventSource | null = null;
     let disposed = false;
+    let finished = false; // a closeOn event arrived: the stream ended normally
 
     function connect() {
       if (disposed) return;
@@ -41,6 +50,7 @@ export function useSSE({ url, events, onError, onOpen }: UseSSEOptions) {
       es.onerror = () => {
         es?.close();
         es = null;
+        if (finished) return;
         if (!disposed && retries < MAX_RETRIES) {
           retries++;
           onErrorRef.current?.(false);
@@ -53,15 +63,22 @@ export function useSSE({ url, events, onError, onOpen }: UseSSEOptions) {
       };
 
       // Read from ref at dispatch time so callers always get the latest handler
-      for (const eventName of Object.keys(eventsRef.current)) {
-        es.addEventListener(eventName, (e) => {
+      const source = es;
+      const names = new Set([...Object.keys(eventsRef.current), ...(closeOnRef.current ?? [])]);
+      for (const eventName of names) {
+        source.addEventListener(eventName, (e) => {
           const handler = eventsRef.current[eventName];
-          if (!handler) return;
-          try {
-            const data: unknown = JSON.parse((e as MessageEvent).data);
-            handler(data);
-          } catch {
-            console.error('[useSSE] Failed to parse event:', eventName, (e as MessageEvent).data);
+          if (handler) {
+            try {
+              const data: unknown = JSON.parse((e as MessageEvent).data);
+              handler(data);
+            } catch {
+              console.error('[useSSE] Failed to parse event:', eventName, (e as MessageEvent).data);
+            }
+          }
+          if (closeOnRef.current?.includes(eventName)) {
+            finished = true;
+            source.close();
           }
         });
       }

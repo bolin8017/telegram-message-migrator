@@ -178,3 +178,45 @@ describe('useSSE', () => {
     expect(MockEventSource.instances[1]!.url).toBe('/api/v2');
   });
 });
+
+describe('useSSE closeOn', () => {
+  it('stops for good after a terminal event instead of reconnecting', () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    renderHook(() =>
+      useSSE({
+        url: '/api/transfer/progress/abc',
+        events: { job_completed: vi.fn() },
+        closeOn: ['job_completed'],
+        onError,
+      }),
+    );
+    const es = MockEventSource.instances[0]!;
+
+    es._emit('job_completed', '{}');
+    es.onerror?.(); // the server closes the stream after a terminal event
+    vi.advanceTimersByTime(60_000);
+
+    expect(es.closed).toBe(true);
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(onError).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('still reconnects after an error when no terminal event was seen', () => {
+    vi.useFakeTimers();
+    renderHook(() =>
+      useSSE({
+        url: '/api/transfer/progress/abc',
+        events: { job_completed: vi.fn() },
+        closeOn: ['job_completed'],
+      }),
+    );
+
+    MockEventSource.instances[0]!.onerror?.();
+    vi.advanceTimersByTime(1_000);
+
+    expect(MockEventSource.instances).toHaveLength(2);
+    vi.useRealTimers();
+  });
+});

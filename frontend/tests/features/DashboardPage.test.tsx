@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import DashboardPage from '../../src/pages/DashboardPage';
+import { useTransferStore } from '../../src/stores/transferStore';
+import * as transferApi from '../../src/api/transfer';
+
+vi.mock('../../src/api/transfer');
+
+const getTransferStatus = vi.mocked(transferApi.getTransferStatus);
+
+class SilentEventSource {
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {}
+  addEventListener() {}
+  close() {}
+}
+
+function renderDashboard() {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+const PROGRESS = {
+  total_messages: 1200,
+  transferred_count: 900,
+  failed_count: 1,
+  skipped_count: 2,
+  current_message_id: 5,
+  percent: 75,
+  elapsed_seconds: 3600,
+  estimated_remaining_seconds: 1200,
+  last_error: null,
+  is_rate_limited: false,
+  rate_limit_wait_seconds: null,
+};
+
+/** In-memory Web Storage: the suite must not depend on which runtime provides localStorage. */
+function memoryStorage(): Storage {
+  const items = new Map<string, string>();
+  return {
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => void items.set(key, String(value)),
+    removeItem: (key) => void items.delete(key),
+    clear: () => items.clear(),
+    key: (index) => [...items.keys()][index] ?? null,
+    get length() {
+      return items.size;
+    },
+  };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubGlobal('EventSource', SilentEventSource);
+  vi.stubGlobal('localStorage', memoryStorage());
+  useTransferStore.getState().reset();
+  HTMLDialogElement.prototype.showModal = vi.fn();
+  HTMLDialogElement.prototype.close = vi.fn();
+  vi.mocked(transferApi.estimateCount).mockResolvedValue({ count: 0, total: 0, capped: false });
+  vi.mocked(transferApi.getTargetChats).mockResolvedValue({ chats: [] });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('DashboardPage', () => {
+  it('shows the running job again after a page reload', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: 'abc123', status: 'running', progress: PROGRESS });
+
+    renderDashboard();
+
+    expect(await screen.findByText('Transfer Progress')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel Transfer' })).toBeInTheDocument();
+    expect(screen.getByText(/1,200 transferred/)).toBeInTheDocument();
+    expect(useTransferStore.getState().jobId).toBe('abc123');
+  });
+
+  it('shows the builder when the server has no job', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: '', status: 'pending', progress: null });
+
+    renderDashboard();
+
+    expect(await screen.findByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+    expect(screen.queryByText('Transfer Progress')).not.toBeInTheDocument();
+  });
+
+  it('shows the result of a job that finished while the page was closed', async () => {
+    getTransferStatus.mockResolvedValue({
+      job_id: 'abc123',
+      status: 'completed',
+      progress: { ...PROGRESS, transferred_count: 1197, percent: 100 },
+    });
+
+    renderDashboard();
+
+    expect(await screen.findByText('Transfer completed!')).toBeInTheDocument();
+  });
+
+  it('does not bring back a finished job the user already dismissed', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: 'abc123', status: 'completed', progress: PROGRESS });
+    const first = renderDashboard();
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'New Transfer' }));
+    first.unmount();
+    useTransferStore.getState().reset();
+
+    renderDashboard();
+
+    expect(await screen.findByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+    expect(screen.queryByText('Transfer completed!')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the builder when the status cannot be read', async () => {
+    getTransferStatus.mockRejectedValue(new Error('network'));
+
+    renderDashboard();
+
+    expect(await screen.findByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+  });
+});

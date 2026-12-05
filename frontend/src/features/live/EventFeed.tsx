@@ -40,6 +40,7 @@ export default function EventFeed() {
         }),
       live_stopped: () => setActive(false),
     },
+    closeOn: ['live_stopped'],
     onError: (retriesExhausted) =>
       addEvent({
         type: 'error',

@@ -26,13 +26,7 @@ def reset_settings_cache(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def clear_user_context_registry():
-    """Ensure the user context registry is clean between tests.
-
-    Clears both the token->context map and the user->session-count map
-    before and after each test.
-    """
+    """Ensure the user context registry is clean between tests."""
     app.user_context._contexts.clear()
-    app.user_context._user_sessions.clear()
     yield
     app.user_context._contexts.clear()
-    app.user_context._user_sessions.clear()

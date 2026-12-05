@@ -4,7 +4,6 @@ Supports both SINGLE_USER_MODE (global SessionManager on app.state) and
 multi-user mode (per-user contexts via pending_token during auth).
 """
 
-import json
 import logging
 import secrets
 import time
@@ -96,15 +95,16 @@ async def _upgrade_session_after_login(
     client: TelegramClient,
     account: AccountKey,
 ) -> None:
-    """Upgrade the UserContext after successful Telegram login.
+    """Persist a freshly logged-in account into the caller's session.
 
-    1. Get real user_id from Telegram.
-    2. Re-encrypt credentials + session blob with the real user_id as HKDF salt.
-    3. Update DB record with real user_id and re-encrypted data.
-    4. Update in-memory UserContext with engine and live forwarder.
+    1. Encrypt the account's StringSession with the session's own key (derived
+       from ``key_id``, fixed at setup) and store it in the session row.
+    2. For account A, record its Telegram id as the row's ``user_id`` and apply
+       the per-user session limit.
+    3. Attach the client, engine and live forwarder to the in-memory context.
     """
     from ..crypto import derive_key, encrypt
-    from ..database import get_db, upgrade_session_user_id
+    from ..database import get_db, set_session_user_id, update_session_data
     from ..middleware import attach_runtime, hash_token
     from ..user_context import get_context
 
@@ -121,46 +121,24 @@ async def _upgrade_session_after_login(
         logger.warning("No UserContext found for session — skipping session upgrade")
         return
 
-    # Get real Telegram user info
     me = await client.get_me()
-    user_id = me.id
-
-    # Re-encrypt credentials with the real user_id
     token_hash = hash_token(session_token)
-    key = derive_key(s.server_secret, user_id)
-    creds_blob = encrypt(
-        json.dumps({"api_id": ctx.api_id, "api_hash": ctx.api_hash}).encode(),
-        key,
-    )
 
-    # Encrypt the authenticated StringSession
-    session_str = None
-    if hasattr(client.session, "save"):
-        session_str = client.session.save()
-
+    # Encrypt the authenticated StringSession with the session's own key.
+    session_str = client.session.save() if hasattr(client.session, "save") else None
     encrypted_session = None
     if session_str:
-        encrypted_session = encrypt(session_str.encode(), key)
+        encrypted_session = encrypt(session_str.encode(), derive_key(s.server_secret, ctx.key_id))
 
-    # Update DB: real user_id + re-encrypted data
     db = await get_db()
     try:
+        await update_session_data(db, token_hash, **{f"encrypted_session_{account[-1]}": encrypted_session})
         if account == "account_a":
-            kwargs = {"encrypted_session_a": encrypted_session}
-        else:
-            kwargs = {"encrypted_session_b": encrypted_session}
-        await upgrade_session_user_id(
-            db,
-            token_hash,
-            new_user_id=user_id,
-            encrypted_credentials=creds_blob,
-            **kwargs,
-        )
+            await _end_surplus_sessions(db, me.id, keep=s.max_sessions_per_user - 1, current=token_hash)
+            await set_session_user_id(db, token_hash, me.id)
+            ctx.user_id = me.id
     finally:
         await db.close()
-
-    # Update in-memory UserContext
-    ctx.user_id = user_id
 
     # Attach the client's SessionManager to the context if it doesn't
     # already have one with this account connected
@@ -175,7 +153,31 @@ async def _upgrade_session_after_login(
 
     attach_runtime(ctx, request.app)
 
-    logger.info("Session upgraded for user %d (account %s)", user_id, account)
+    logger.info("Session upgraded for user %d (account %s)", ctx.user_id, account)
+
+
+async def _end_surplus_sessions(db, user_id: int, keep: int, current: str) -> None:
+    """Keep the *keep* most recently active other sessions of a Telegram user; end the rest.
+
+    Called just before the session *current* is bound to *user_id*, so the
+    newest login always succeeds and the least recently used session gives way.
+    """
+    from ..database import delete_user_session, get_user_session_by_user_id
+    from ..middleware import hash_token, shutdown_context
+    from ..user_context import get_all_contexts, remove_context
+
+    others = [row for row in await get_user_session_by_user_id(db, user_id) if row["session_token_hash"] != current]
+    surplus = others[max(keep, 0) :]
+    if not surplus:
+        return
+    ended = {row["session_token_hash"] for row in surplus}
+    for token_hash in ended:
+        await delete_user_session(db, token_hash)
+    for token, other in get_all_contexts().items():
+        if hash_token(token) in ended:
+            remove_context(token)
+            await shutdown_context(other)
+    logger.info("Ended %d older session(s) of user %d (per-user limit)", len(ended), user_id)
 
 
 # ── Routes ────────────────────────────────────────────────────────────

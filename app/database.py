@@ -112,6 +112,14 @@ _MIGRATIONS: list[list[str]] = [
         *_statements(_RELAY_GROUPS_TABLE),
         *_statements(_CHAT_DATE_CACHE_TABLE),
     ],
+    # 2: user_sessions.key_id — the value the row's encryption key is derived
+    #    from. Until now that was user_id, which changed at login and left
+    #    earlier blobs encrypted under a key the row could no longer derive.
+    #    Existing rows were encrypted with their current user_id.
+    [
+        "ALTER TABLE user_sessions ADD COLUMN key_id INTEGER",
+        "UPDATE user_sessions SET key_id = user_id",
+    ],
 ]
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -287,16 +295,24 @@ async def create_user_session(
     encryption_version: int,
     user_agent_hash: str | None,
     ip_prefix: str | None,
+    key_id: int | None = None,
 ) -> None:
+    """Insert a session row.
+
+    *key_id* is what the row's encryption key is derived from; it never
+    changes afterwards. It defaults to *user_id*, the placeholder a session
+    carries until account A logs in.
+    """
     now = _now()
     await db.execute(
         """INSERT INTO user_sessions
-           (user_id, session_token_hash, encrypted_session_a, encrypted_session_b,
+           (user_id, key_id, session_token_hash, encrypted_session_a, encrypted_session_b,
             encrypted_credentials, encryption_version, user_agent_hash, ip_prefix,
             created_at, last_active)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             user_id,
+            user_id if key_id is None else key_id,
             session_token_hash,
             encrypted_session_a,
             encrypted_session_b,
@@ -350,32 +366,11 @@ async def update_session_last_active(
     await db.commit()
 
 
-async def upgrade_session_user_id(
-    db: aiosqlite.Connection,
-    session_token_hash: str,
-    new_user_id: int,
-    encrypted_credentials: bytes,
-    encrypted_session_a: bytes | None = None,
-    encrypted_session_b: bytes | None = None,
-) -> None:
-    """Update user_id and re-encrypted data after Telegram login.
-
-    Called when the temporary user_id (derived from session token) is
-    replaced with the real Telegram user ID.
-    """
-    sets = ["user_id = ?", "encrypted_credentials = ?", "last_active = ?"]
-    vals: list = [new_user_id, encrypted_credentials, _now()]
-    if encrypted_session_a is not None:
-        sets.append("encrypted_session_a = ?")
-        vals.append(encrypted_session_a)
-    if encrypted_session_b is not None:
-        sets.append("encrypted_session_b = ?")
-        vals.append(encrypted_session_b)
-    vals.append(session_token_hash)
-    # sets contents are fixed column names from a literal allowlist; user values use ? placeholders.
+async def set_session_user_id(db: aiosqlite.Connection, session_token_hash: str, user_id: int) -> None:
+    """Record the Telegram id of the session's account A (drives the per-user limit)."""
     await db.execute(
-        f"UPDATE user_sessions SET {', '.join(sets)} WHERE session_token_hash = ?",  # nosec B608
-        vals,
+        "UPDATE user_sessions SET user_id = ?, last_active = ? WHERE session_token_hash = ?",
+        (user_id, _now(), session_token_hash),
     )
     await db.commit()
 

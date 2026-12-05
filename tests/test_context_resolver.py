@@ -94,7 +94,6 @@ async def _onboard_account_a(http: AsyncClient) -> None:
 
 def _simulate_restart() -> None:
     uc._contexts.clear()
-    uc._user_sessions.clear()
 
 
 @pytest.fixture

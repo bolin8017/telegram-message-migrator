@@ -22,7 +22,6 @@ from ..rate_limiter import RateLimiter
 from ..telegram_client import SessionManager
 from ..user_context import (
     RegistryFullError,
-    SessionLimitError,
     UserContext,
     remove_context,
 )
@@ -54,10 +53,9 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
     token = create_session_cookie()
     token_hash = hash_token(token)
 
-    # Derive a per-session temporary user_id from the token hash.
-    # This ensures each user gets a unique encryption key even before
-    # Telegram login (when the real user_id is not yet known).
-    # After login, credentials are re-encrypted with the real user_id.
+    # Derive a per-session id from the token hash. It is the session's key id
+    # (what its encryption key is derived from, for the row's whole life) and
+    # stands in as user_id until account A logs in.
     # Mask to 63 bits so the value fits in a signed SQLite INTEGER column
     temp_user_id = int.from_bytes(hashlib.sha256(token.encode()).digest()[:8], "big") & 0x7FFFFFFFFFFFFFFF
 
@@ -76,6 +74,7 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
     sm = SessionManager(api_id=body.api_id, api_hash=body.api_hash)
     ctx = UserContext(
         user_id=temp_user_id,
+        key_id=temp_user_id,
         session_token=token,
         session_manager=sm,
         rate_limiter=RateLimiter(),
@@ -86,7 +85,7 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
     )
     try:
         await admit_context(ctx)
-    except (RegistryFullError, SessionLimitError) as e:
+    except RegistryFullError as e:
         raise HTTPException(status_code=503, detail=str(e))
 
     try:

@@ -5,7 +5,10 @@ services:
     pull_policy: always
     build: .
     ports:
-      - "${PORT:-8000}:8000"
+      # Loopback only by default: single-user mode has no authentication, so
+      # whoever can reach this port controls both Telegram accounts. Set
+      # BIND_ADDR in .env to publish on another interface (see README).
+      - "${BIND_ADDR:-127.0.0.1}:${PORT:-8000}:8000"
     env_file:
       - .env
     volumes:

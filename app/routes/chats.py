@@ -22,6 +22,12 @@ router = APIRouter(prefix="/api/chats", tags=["chats"])
 # ── Pure helper functions ─────────────────────────────────────────────
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 def _classify_entity(entity) -> str:
     if isinstance(entity, types.User):
         return "user"
@@ -142,8 +148,8 @@ async def list_messages(
     chat_id: int,
     limit: int = 50,
     offset_id: int = 0,
-    date_from: str | None = None,
-    date_to: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
 ):
     """Get messages from a chat, returns JSON."""
     sm = await resolve_session_manager(request)
@@ -151,17 +157,17 @@ async def list_messages(
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
 
+    dt_from = _as_utc(date_from)
+    dt_to = _as_utc(date_to)
+
     kwargs: dict = {"limit": limit}
     if offset_id:
         kwargs["offset_id"] = offset_id
-    if date_from:
-        kwargs["offset_date"] = datetime.fromisoformat(date_from).replace(tzinfo=UTC)
-    if date_to:
-        kwargs["min_id"] = 0  # combined with offset_date for range
+    if dt_to:
+        # offset_date is an exclusive upper bound: start reading at the end of the range.
+        kwargs["offset_date"] = dt_to
 
     messages: list[MessageInfo] = []
-    dt_from = datetime.fromisoformat(date_from).replace(tzinfo=UTC) if date_from else None
-    dt_to = datetime.fromisoformat(date_to).replace(tzinfo=UTC) if date_to else None
 
     async for msg in client.iter_messages(chat_id, **kwargs):
         if msg.action:
@@ -267,7 +273,10 @@ async def chat_info(request: Request, account: AccountKey, chat_id: int):
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
-    entity = await client.get_entity(chat_id)
+    try:
+        entity = await client.get_entity(chat_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Chat not found.")
     title = getattr(entity, "title", None)
     if isinstance(entity, types.User):
         title = f"{entity.first_name or ''} {entity.last_name or ''}".strip()

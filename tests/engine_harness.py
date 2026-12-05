@@ -96,13 +96,24 @@ class FakeAccounts:
         offset_id: int = 0,
         min_id: int = 0,
         max_id: int = 0,
+        limit: int | None = None,
         **kwargs,
     ):
         """Newest to oldest, like Telegram. All bounds are exclusive, as in Telethon."""
         self.reads.append(
-            {"offset_date": offset_date, "offset_id": offset_id, "min_id": min_id, "max_id": max_id, **kwargs}
+            {
+                "offset_date": offset_date,
+                "offset_id": offset_id,
+                "min_id": min_id,
+                "max_id": max_id,
+                "limit": limit,
+                **kwargs,
+            }
         )
+        yielded = 0
         for msg in sorted(self.messages, key=lambda m: m.id, reverse=True):
+            if limit is not None and yielded >= limit:
+                return
             if offset_date is not None and msg.date >= offset_date:
                 continue
             if offset_id and msg.id >= offset_id:
@@ -111,6 +122,7 @@ class FakeAccounts:
                 continue
             if min_id and msg.id <= min_id:
                 continue
+            yielded += 1
             yield msg
 
     @property

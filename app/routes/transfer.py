@@ -9,9 +9,11 @@ import csv
 import io
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from telethon import errors as tg_errors
 
 from ..config import get_settings
 from ..database import get_db, get_transfer_count, get_transfer_history
@@ -154,24 +156,40 @@ async def get_status(request: Request):
 # ── Estimation & target chats ────────────────────────────────────────
 
 
+# The estimate reads at most this many messages. It is requested on every chat
+# selection and date change, and Telethon inserts a one-second pause between
+# requests for reads above 3000 messages.
+_ESTIMATE_SCAN_LIMIT = 3000
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 @router.get("/estimate-count")
 async def estimate_count(
     request: Request,
     source_chat_id: int,
     source_account: AccountKey = "account_a",
-    date_from: str = "",
-    date_to: str = "",
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
 ):
-    """Estimate message count for transfer confirmation preview."""
-    from datetime import UTC, datetime
+    """Estimate how many messages a transfer would cover.
 
+    Without a date range this is the chat's total, from one request. With a
+    range, history is read from the end of the range backwards and the read
+    stops at its start or after ``_ESTIMATE_SCAN_LIMIT`` messages, whichever
+    comes first; ``capped`` says the count is then a lower bound.
+    """
     sm = await resolve_session_manager(request)
 
     try:
         authorized = await asyncio.wait_for(sm.is_authorized(source_account), timeout=5.0)
-        if not authorized:
-            return {"count": 0, "error": "Not logged in"}
-    except Exception:
+    except (TimeoutError, OSError):
+        authorized = False
+    if not authorized:
         return {"count": 0, "error": "Not logged in"}
 
     client = sm.get_client(source_account)
@@ -179,29 +197,37 @@ async def estimate_count(
         total_obj = await client.get_messages(source_chat_id, limit=0)
     except ValueError:
         return {"count": 0, "error": "Invalid chat ID"}
-    except Exception as e:
+    except (TimeoutError, OSError, tg_errors.RPCError) as e:
         logger.warning("Failed to get messages for chat %d: %s", source_chat_id, e)
         return {"count": 0, "error": "Failed to access chat"}
     total = total_obj.total if total_obj else 0
 
-    # If date filters specified, do a rough count by sampling
-    if date_from or date_to:
-        dt_from = datetime.fromisoformat(date_from).replace(tzinfo=UTC) if date_from else None
-        dt_to = datetime.fromisoformat(date_to).replace(tzinfo=UTC) if date_to else None
-        count = 0
-        async for msg in client.iter_messages(source_chat_id, reverse=True):
-            if msg.action:
-                continue
-            if dt_from and msg.date and msg.date < dt_from:
-                continue
-            if dt_to and msg.date and msg.date > dt_to:
-                break
-            count += 1
-            if count >= 10000:  # cap iteration for speed
-                break
-        return {"count": count, "total": total, "capped": count >= 10000}
+    dt_from, dt_to = _as_utc(date_from), _as_utc(date_to)
+    if dt_from is None and dt_to is None:
+        return {"count": total, "total": total, "capped": False}
 
-    return {"count": total, "total": total, "capped": False}
+    # offset_date is an exclusive upper bound; a day later covers date_to's whole day.
+    read_kwargs: dict = {"limit": _ESTIMATE_SCAN_LIMIT}
+    if dt_to:
+        read_kwargs["offset_date"] = dt_to + timedelta(days=1)
+    count = scanned = 0
+    reached_start = False
+    try:
+        async for msg in client.iter_messages(source_chat_id, **read_kwargs):
+            scanned += 1
+            if dt_from and msg.date and msg.date < dt_from:
+                reached_start = True
+                break
+            if msg.action or (dt_to and msg.date and msg.date > dt_to):
+                continue
+            count += 1
+    except (TimeoutError, OSError, tg_errors.RPCError) as e:
+        logger.warning("Estimate read failed for chat %d: %s", source_chat_id, e)
+        return {"count": count, "total": total, "capped": True}
+
+    # Stopped by the read limit rather than by the start of the range (or of the chat).
+    capped = not reached_start and scanned >= _ESTIMATE_SCAN_LIMIT
+    return {"count": count, "total": total, "capped": capped}
 
 
 @router.get("/target-chats")

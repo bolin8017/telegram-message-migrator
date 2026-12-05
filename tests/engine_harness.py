@@ -1,0 +1,134 @@
+"""Test doubles for driving the transfer loop without Telegram.
+
+Messages are real Telethon ``Message`` objects bound to an unconnected
+client, so properties such as ``.text`` (which depends on the client's
+parse mode), ``.file`` and ``.media`` behave as they do in production.
+Only the network-facing calls of the two account clients are replaced.
+"""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
+
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+from telethon.tl import types
+from telethon.tl.custom.message import Message
+
+from app.models import TransferJobCreate
+from app.transfer_engine import TransferEngine
+
+SOURCE_CHAT_ID = 1000
+BASE_DATE = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+
+_offline_client = None
+
+
+def _client() -> TelegramClient:
+    """One unconnected client shared by all fake messages (never used for I/O)."""
+    global _offline_client
+    if _offline_client is None:
+        _offline_client = TelegramClient(StringSession(), 1, "offline")
+    return _offline_client
+
+
+def message(
+    msg_id: int,
+    text: str = "",
+    *,
+    entities: list | None = None,
+    media=None,
+    date: datetime | None = None,
+    action=None,
+) -> Message:
+    """A real Telethon message. By default message *n* is sent *n* minutes after BASE_DATE."""
+    msg = Message(
+        id=msg_id,
+        peer_id=types.PeerChannel(SOURCE_CHAT_ID),
+        date=date or BASE_DATE + timedelta(minutes=msg_id),
+        message=text,
+        entities=entities,
+        media=media,
+        action=action,  # set for service messages ("X joined the group")
+    )
+    msg._client = _client()
+    return msg
+
+
+@dataclass
+class FakeAccounts:
+    """The two account clients as the engine sees them."""
+
+    messages: list[Message]
+    source: MagicMock = field(default_factory=MagicMock)
+    dest: MagicMock = field(default_factory=MagicMock)
+    session_manager: MagicMock = field(default_factory=MagicMock)
+
+    def __post_init__(self) -> None:
+        self.source.iter_messages = self._iter_messages
+        self.source.get_entity = AsyncMock(
+            return_value=types.Channel(id=SOURCE_CHAT_ID, title="src", photo=None, date=None)
+        )
+        self.dest.get_entity = AsyncMock(return_value="dest-entity")
+        self.dest.get_me = AsyncMock(return_value="dest-self")
+        self.dest.forward_messages = AsyncMock()
+        self.dest.send_message = AsyncMock()
+        self.dest.send_file = AsyncMock()
+        # `await dest_client(SomeRequest())` — raw requests are not supported by the fake.
+        self.dest.side_effect = NotImplementedError("raw Telegram request")
+        self.session_manager.get_client = lambda account: self.source if account == "account_a" else self.dest
+        self.session_manager.cleanup_relay_messages = AsyncMock()
+
+    async def _iter_messages(self, chat, *, offset_date: datetime | None = None, **kwargs):
+        """Newest to oldest, like Telegram; ``offset_date`` is an exclusive upper bound."""
+        for msg in sorted(self.messages, key=lambda m: m.id, reverse=True):
+            if offset_date is not None and msg.date >= offset_date:
+                continue
+            yield msg
+
+    @property
+    def forwarded_ids(self) -> list[int]:
+        return [call.args[1] for call in self.dest.forward_messages.call_args_list]
+
+    @property
+    def sent_texts(self) -> list[str]:
+        return [call.args[1] for call in self.dest.send_message.call_args_list]
+
+
+@dataclass
+class TransferRun:
+    engine: TransferEngine
+    accounts: FakeAccounts
+    events: list[dict]
+
+    def events_of(self, kind: str) -> list[dict]:
+        return [event["data"] for event in self.events if event["type"] == kind]
+
+
+def start_engine(accounts: FakeAccounts, **engine_kwargs) -> TransferEngine:
+    engine_kwargs.setdefault("persist_checkpoints", False)
+    return TransferEngine(session_manager=accounts.session_manager, **engine_kwargs)
+
+
+async def run_transfer(
+    messages: list[Message],
+    accounts: FakeAccounts | None = None,
+    engine: TransferEngine | None = None,
+    **config,
+) -> TransferRun:
+    """Run one job to its end and return the engine, the fakes and every event it broadcast."""
+    accounts = accounts or FakeAccounts(messages)
+    engine = engine or start_engine(accounts)
+    events: list[dict] = []
+    original = engine._broadcast_sync
+
+    def record(event_type: str, data: dict) -> None:
+        events.append({"type": event_type, "data": dict(data)})
+        original(event_type, data)
+
+    engine._broadcast_sync = record
+    config.setdefault("source_chat_id", SOURCE_CHAT_ID)
+    config.setdefault("mode", "forward")
+    await engine.start(TransferJobCreate(**config))
+    await engine._task
+    return TransferRun(engine=engine, accounts=accounts, events=events)

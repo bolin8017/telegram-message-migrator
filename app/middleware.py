@@ -168,12 +168,11 @@ async def admit_context(ctx: UserContext) -> None:
 
     Raises:
         RegistryFullError: Every session in memory is busy.
-        SessionLimitError: The per-user limit is reached.
     """
     from .config import get_settings
 
     s = get_settings()
-    limits = {"max_contexts": s.max_user_contexts, "max_per_user": s.max_sessions_per_user}
+    limits = {"max_contexts": s.max_user_contexts}
     try:
         register_context(ctx, **limits)
         return
@@ -266,7 +265,7 @@ async def _rebuild_user_context(token: str, request: Request) -> UserContext | N
     Steps:
     1. Hash token -> look up ``user_sessions`` row in DB.
     2. Check the session binding before touching Telegram.
-    3. Derive encryption key from ``server_secret`` + ``user_id``.
+    3. Derive encryption key from ``server_secret`` + the row's ``key_id``.
     4. Decrypt StringSession blobs and credentials.
     5. Reconnect Telethon client and verify ``is_user_authorized()``.
     6. Attach engine and live forwarder, register in the in-memory registry.
@@ -303,7 +302,8 @@ async def _rebuild_user_context(token: str, request: Request) -> UserContext | N
             logger.error("Cannot rebuild session: server_secret not configured")
             return None
 
-        key = derive_key(settings.server_secret, user_id, version=row["encryption_version"])
+        key_id: int = row["key_id"]
+        key = derive_key(settings.server_secret, key_id, version=row["encryption_version"])
 
         # Decrypt credentials (api_id, api_hash)
         api_id = 0
@@ -387,6 +387,7 @@ async def _rebuild_user_context(token: str, request: Request) -> UserContext | N
 
         ctx = UserContext(
             user_id=user_id,
+            key_id=key_id,
             session_token=token,
             session_manager=sm,
             rate_limiter=RateLimiter(),

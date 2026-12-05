@@ -20,6 +20,14 @@ class FileTooLargeError(Exception):
     """Raised when a file exceeds Telegram's upload limit."""
 
 
+class UnsupportedMediaError(Exception):
+    """A message cannot be re-created in copy mode.
+
+    The message is the user-facing reason ("Game cannot be copied"); it is
+    written by this application and safe to show.
+    """
+
+
 # (exception_type, strategy, human-readable reason)
 _ERROR_MAP: list[tuple[type, Strategy, str]] = [
     # ── Fatal: stop the job ──
@@ -49,6 +57,8 @@ _ERROR_MAP: list[tuple[type, Strategy, str]] = [
 
 def classify(exc: Exception) -> tuple[Strategy, str]:
     """Return (strategy, reason) for the given exception."""
+    if isinstance(exc, UnsupportedMediaError):
+        return Strategy.skip, str(exc)
     for exc_type, strategy, reason in _ERROR_MAP:
         if isinstance(exc, exc_type):
             return strategy, reason

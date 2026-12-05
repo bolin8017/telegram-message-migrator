@@ -4,15 +4,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.error_strategies import FileTooLargeError
+from app.error_strategies import FileTooLargeError, UnsupportedMediaError
 from app.message_copy import copy_message
 
 
 def _make_msg(*, text=None, media=None, file_size=0, entities=None, msg_id=1):
-    """Build a minimal mock Telethon Message."""
+    """Build a minimal mock Telethon Message (``message`` is the raw text)."""
     msg = MagicMock()
     msg.id = msg_id
-    msg.text = text
+    msg.message = text
     msg.media = media
     msg.entities = entities
     if media:
@@ -80,14 +80,14 @@ async def test_media_download_fails_but_has_text_sends_text():
     dest.send_file.assert_not_awaited()
 
 
-async def test_media_download_fails_no_text_raises_runtime_error():
-    """When media download returns None and no text, raise RuntimeError."""
+async def test_media_download_fails_no_text_is_reported_as_uncopyable():
+    """When media download returns None and there is no text, the message is skipped."""
     dest = AsyncMock()
     entity = MagicMock()
     msg = _make_msg(text=None, media=True, file_size=500)
     msg.download_media = AsyncMock(return_value=None)
 
-    with pytest.raises(RuntimeError, match="Media download failed"):
+    with pytest.raises(UnsupportedMediaError, match="could not be downloaded"):
         await copy_message(dest, entity, msg)
 
 

@@ -11,11 +11,13 @@ from telethon.tl import types
 
 from .config import get_settings
 from .database import (
+    adopt_unrouted_transfers,
     create_transfer,
-    get_all_done_msg_ids_for_chat,
     get_db,
+    get_done_msg_ids_for_route,
     get_processed_msg_ids,
     record_message,
+    set_transfer_route,
     update_transfer_status,
 )
 from .error_strategies import Strategy, classify
@@ -346,11 +348,18 @@ class TransferEngine(EventBroadcaster):
 
             self.progress.mode = self._effective_mode
 
-            # Ids already transferred to this target, by this job or an earlier
-            # one (a re-run after a restart gets a new job id).
+            # Ids already transferred along this route (these two Telegram
+            # accounts, this source chat, this destination), by this job or an
+            # earlier one: a re-run after a restart gets a new job id.
             if self._persist_checkpoints:
+                source_id = await self._session_manager.get_account_id(source_account)
+                dest_id = await self._session_manager.get_account_id(target_account)
+                await adopt_unrouted_transfers(db, source_account, source_id, dest_id)
+                await set_transfer_route(db, self.job_id, source_id, dest_id)
                 processed = await get_processed_msg_ids(db, self.job_id)
-                processed |= await get_all_done_msg_ids_for_chat(db, cfg.source_chat_id, cfg.target_chat_id)
+                processed |= await get_done_msg_ids_for_route(
+                    db, source_id, cfg.source_chat_id, dest_id, cfg.target_type.value, cfg.target_chat_id
+                )
             else:
                 processed = set()  # no persistent dedup in multi-user mode
 

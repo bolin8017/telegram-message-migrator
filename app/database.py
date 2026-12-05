@@ -139,6 +139,16 @@ _MIGRATIONS: list[list[str]] = [
                PRIMARY KEY (account, chat_id, year, month, tz)
            )""",
     ],
+    # 4: a transfer's route. "Already transferred" used to be decided by source
+    #    chat id (and destination chat id unless that was Saved Messages), with
+    #    no notion of which Telegram accounts were involved. The account ids
+    #    stay NULL on existing rows until the first job adopts them (see
+    #    adopt_unrouted_transfers).
+    [
+        "ALTER TABLE transfers ADD COLUMN source_account_id INTEGER",
+        "ALTER TABLE transfers ADD COLUMN dest_account_id INTEGER",
+        "CREATE INDEX idx_transfers_route ON transfers(source_account_id, source_chat_id, dest_account_id)",
+    ],
 ]
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -255,28 +265,57 @@ async def get_processed_msg_ids(db: aiosqlite.Connection, transfer_id: str) -> s
     return {row[0] for row in rows}
 
 
-async def get_all_done_msg_ids_for_chat(
+async def set_transfer_route(
+    db: aiosqlite.Connection, transfer_id: str, source_account_id: int, dest_account_id: int
+) -> None:
+    """Record which Telegram accounts a transfer reads from and writes to."""
+    await db.execute(
+        "UPDATE transfers SET source_account_id = ?, dest_account_id = ? WHERE id = ?",
+        (source_account_id, dest_account_id, transfer_id),
+    )
+    await db.commit()
+
+
+async def adopt_unrouted_transfers(
+    db: aiosqlite.Connection, source_slot: str, source_account_id: int, dest_account_id: int
+) -> None:
+    """Give transfers recorded before routes existed the accounts now in their slots.
+
+    Those rows only know which slot ("account_a" / "account_b") they read
+    from. Treating them as belonging to the accounts logged in today keeps
+    their messages from being sent again after the upgrade; it is wrong only
+    if the user has since logged different Telegram accounts into the slots.
+    """
+    await db.execute(
+        """UPDATE transfers SET source_account_id = ?, dest_account_id = ?
+           WHERE source_account_id IS NULL
+             AND COALESCE(json_extract(config_json, '$.source_account'), 'account_a') = ?""",
+        (source_account_id, dest_account_id, source_slot),
+    )
+    await db.commit()
+
+
+async def get_done_msg_ids_for_route(
     db: aiosqlite.Connection,
+    source_account_id: int,
     source_chat_id: int,
-    dest_chat_id: int | None = None,
+    dest_account_id: int,
+    target_type: str,
+    dest_chat_id: int | None,
 ) -> set[int]:
-    """Get all successfully transferred message IDs across ALL jobs for a source→dest pair.
-    When dest_chat_id is provided, only deduplicates against jobs targeting the same
-    destination — allowing the same source messages to be sent to different targets."""
-    if dest_chat_id is not None:
-        cursor = await db.execute(
-            """SELECT m.source_msg_id FROM messages m
-               JOIN transfers t ON m.transfer_id = t.id
-               WHERE t.source_chat_id = ? AND t.dest_chat_id = ? AND m.status = 'done'""",
-            (source_chat_id, dest_chat_id),
-        )
-    else:
-        cursor = await db.execute(
-            """SELECT m.source_msg_id FROM messages m
-               JOIN transfers t ON m.transfer_id = t.id
-               WHERE t.source_chat_id = ? AND m.status = 'done'""",
-            (source_chat_id,),
-        )
+    """Message ids already transferred along exactly this route, by any job.
+
+    A route is: this Telegram account's chat, to that Telegram account's
+    Saved Messages or specific chat. The same chat sent elsewhere, or a chat
+    with the same id read from another account, is a different route.
+    """
+    cursor = await db.execute(
+        """SELECT m.source_msg_id FROM messages m
+           JOIN transfers t ON m.transfer_id = t.id
+           WHERE t.source_account_id = ? AND t.source_chat_id = ? AND t.dest_account_id = ?
+             AND t.target_type = ? AND t.dest_chat_id IS ? AND m.status = 'done'""",
+        (source_account_id, source_chat_id, dest_account_id, target_type, dest_chat_id),
+    )
     rows = await cursor.fetchall()
     return {row[0] for row in rows}
 

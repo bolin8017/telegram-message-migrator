@@ -61,6 +61,7 @@ class FakeAccounts:
 
     messages: list[Message]
     dest_sees_source: bool = True  # False: the destination account is not in the source chat
+    account_ids: dict = field(default_factory=lambda: {"account_a": 111, "account_b": 222})  # Telegram user ids
     source: MagicMock = field(default_factory=MagicMock)
     dest: MagicMock = field(default_factory=MagicMock)
     session_manager: MagicMock = field(default_factory=MagicMock)
@@ -80,6 +81,7 @@ class FakeAccounts:
         # `await dest_client(SomeRequest())` — raw requests are not supported by the fake.
         self.dest.side_effect = NotImplementedError("raw Telegram request")
         self.session_manager.get_client = lambda account: self.source if account == "account_a" else self.dest
+        self.session_manager.get_account_id = AsyncMock(side_effect=lambda account: self.account_ids[account])
         self.session_manager.cleanup_relay_messages = AsyncMock()
         self.session_manager.ensure_relay_group = AsyncMock(return_value=("relay-as-a", "relay-as-b"))
 

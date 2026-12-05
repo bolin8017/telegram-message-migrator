@@ -178,16 +178,18 @@ async def test_a_fourth_login_of_the_same_account_ends_its_least_recent_session(
     assert {hash_token(t) for t in tokens[1:]} == set(rows)
 
 
-async def test_rows_from_before_key_id_keep_decrypting(multi_app, telegram):
-    """A row written by the previous schema used ``user_id`` as the key id."""
+async def test_rows_from_before_key_id_keep_decrypting(multi_app, telegram, tmp_path, monkeypatch, init_db_at_version):
+    """A row written by schema version 1 used ``user_id`` as the key id."""
     from app.crypto import derive_key, encrypt
-    from app.database import SCHEMA_VERSION, init_db
+    from app.database import init_db
 
+    old_db = tmp_path / "from-version-1.db"
+    monkeypatch.setenv("DB_PATH", str(old_db))
+    monkeypatch.setattr("app.config._settings", None)
+    await init_db_at_version(1)
     token = "legacy-session-token"
     key = derive_key(TEST_SERVER_SECRET, 999)
-    async with aiosqlite.connect(multi_app.state.db_path) as db:
-        await db.execute("ALTER TABLE user_sessions DROP COLUMN key_id")
-        await db.execute("PRAGMA user_version = 1")
+    async with aiosqlite.connect(old_db) as db:
         await db.execute(
             """INSERT INTO user_sessions
                (user_id, session_token_hash, encrypted_session_a, encrypted_credentials,
@@ -207,7 +209,6 @@ async def test_rows_from_before_key_id_keep_decrypting(multi_app, telegram):
         http.cookies.set("session_id", token)
         status = await http.get("/api/auth/status")
 
-    assert SCHEMA_VERSION >= 2
     assert status.json()["account_a"] is not None
     assert telegram["account_a"] == "LEGACY-SESSION"
 

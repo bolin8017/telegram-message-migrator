@@ -120,27 +120,18 @@ async def test_first_and_last_day_of_a_chat_are_given_in_the_users_time_zone(cal
     assert (resp.json()["earliest"], resp.json()["latest"]) == ("2026-02-01", "2026-03-15")
 
 
-async def test_upgrade_gives_the_cache_a_time_zone_and_drops_old_rows(tmp_path, monkeypatch):
+async def test_upgrade_gives_the_cache_a_time_zone_and_drops_old_rows(tmp_path, monkeypatch, init_db_at_version):
     from app import database
 
     path = tmp_path / "old.db"
     monkeypatch.setenv("DB_PATH", str(path))
     monkeypatch.setenv("SINGLE_USER_MODE", "true")
-    await database.init_db()
-    # Put the cache table back the way schema version 2 had it, with a row.
+    await init_db_at_version(2)
     async with aiosqlite.connect(path) as db:
-        await db.executescript(
-            """
-            DROP TABLE chat_date_cache;
-            CREATE TABLE chat_date_cache (
-                account TEXT NOT NULL, chat_id INTEGER NOT NULL, year INTEGER NOT NULL, month INTEGER NOT NULL,
-                dates_json TEXT NOT NULL, cached_at TEXT NOT NULL,
-                PRIMARY KEY (account, chat_id, year, month)
-            );
-            INSERT INTO chat_date_cache VALUES ('111', 1000, 2026, 3, '["2026-03-14"]', '2026-03-20T00:00:00+00:00');
-            PRAGMA user_version = 2;
-            """
+        await db.execute(
+            "INSERT INTO chat_date_cache VALUES ('111', 1000, 2026, 3, '[\"2026-03-14\"]', '2026-03-20T00:00:00+00:00')"
         )
+        await db.commit()
 
     await database.init_db()
 

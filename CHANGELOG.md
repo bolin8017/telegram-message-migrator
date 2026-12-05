@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- On a hosted instance a job that is only waiting no longer keeps one of the `MAX_CONCURRENT_JOBS` slots: a paused job, a job auto-paused after repeated FloodWaits, and a job waiting at its daily cap (up to a day) give their slot back and queue for one again to continue. Before, ten such jobs would have kept every other user's job in the queue.
 - File download and upload progress now reaches the progress view. The engine broadcast it and the view listened for it, but the progress stream did not forward that event type. Tests now compare the engine's events, the stream's list and the view's subscriptions.
 - The daily message cap no longer starts from zero after a server restart (or, on a hosted instance, after an idle session was unloaded). The count was kept in memory only. When a job starts, the messages its owner's jobs transferred in the last 24 hours now count against the cap, and the 24-hour window is taken to have begun with the first of them. One hosted user's messages do not count against another's.
 

@@ -133,6 +133,7 @@ class TransferEngine(EventBroadcaster):
         # step from outside: whether the message arrived would be unknown.
         self._in_transfer = False
         self._started = False  # the job task has begun executing
+        self._has_slot = False  # holds one of the instance's job slots (see _take_slot)
         self._owner_user_id: int | None = None  # hosted user the current job belongs to
         self._effective_mode: str = "forward"
         self._relay_a = None
@@ -271,14 +272,18 @@ class TransferEngine(EventBroadcaster):
                 transferred_count=self.progress.transferred_count,
                 failed_count=self.progress.failed_count,
             )
-        await self._pause_event.wait()
+        await self._wait_for_resume()
         if self._cancelled:
             return
         self.status = TransferStatus.running
         await self._broadcast("job_resumed", {})
 
     async def _wait_for_daily_window(self) -> None:
-        """At the daily cap, wait until the 24-hour window starts over (or the job is cancelled)."""
+        """At the daily cap, wait until the 24-hour window starts over (or the job is cancelled).
+
+        The wait can last a day, so the job's slot is free for others meanwhile.
+        """
+        self._give_slot()
         while not self._cancelled and self.rate_limiter.check_daily_cap():
             wait = self.rate_limiter.seconds_until_daily_reset()
             if self.progress.daily_cap_resume_at is None:
@@ -287,6 +292,8 @@ class TransferEngine(EventBroadcaster):
                 await self._broadcast("daily_cap", {"remaining": 0, "resume_at": resume_at})
             await self._sleep(wait)
         self.progress.daily_cap_resume_at = None
+        if not self._cancelled:
+            await self._take_slot()
 
     # ── Core transfer loop ────────────────────────────
 
@@ -295,11 +302,8 @@ class TransferEngine(EventBroadcaster):
         try:
             if self._cancelled:
                 raise asyncio.CancelledError  # cancelled before the first step
-            if self._semaphore:
-                async with self._semaphore:
-                    await self._run_inner()
-            else:
-                await self._run_inner()
+            await self._take_slot()
+            await self._run_inner()
         except asyncio.CancelledError:
             if not self._cancelled:
                 raise  # not ours: the server is shutting down
@@ -310,6 +314,42 @@ class TransferEngine(EventBroadcaster):
             finally:
                 if db:
                     await db.close()
+        finally:
+            self._give_slot()
+
+    # ── Job slots ─────────────────────────────────────
+    #
+    # A hosted instance runs a limited number of jobs at once (the semaphore
+    # shared by all engines). A job holds a slot while it works and gives it
+    # back for waits that can last hours: a pause, the daily cap. Otherwise a
+    # few waiting jobs would keep every other user's job in the queue.
+
+    async def _take_slot(self) -> None:
+        """Wait for a job slot. Returns without one if the job is cancelled first."""
+        if self._semaphore is None or self._has_slot:
+            return
+        acquire = asyncio.ensure_future(self._semaphore.acquire())
+        cancelled = asyncio.ensure_future(self._cancel_event.wait())
+        try:
+            await asyncio.wait({acquire, cancelled}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            cancelled.cancel()
+            if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
+                self._has_slot = True
+            else:
+                acquire.cancel()
+
+    def _give_slot(self) -> None:
+        if self._semaphore is not None and self._has_slot:
+            self._has_slot = False
+            self._semaphore.release()
+
+    async def _wait_for_resume(self) -> None:
+        """Wait out a pause without a job slot, and take one again to go on."""
+        self._give_slot()
+        await self._pause_event.wait()
+        if not self._cancelled:
+            await self._take_slot()
 
     async def _finish(self, db, final: str) -> None:
         """Record and announce how the job ended."""
@@ -767,7 +807,7 @@ class TransferEngine(EventBroadcaster):
                             self.progress.last_error = "Auto-paused: too many FloodWaits"
                             await self._broadcast("auto_paused", {"reason": "flood_limit"})
                             self.pause()
-                            await self._pause_event.wait()
+                            await self._wait_for_resume()
                             if self._cancelled:
                                 return _CANCELLED
                     continue  # try again after the wait

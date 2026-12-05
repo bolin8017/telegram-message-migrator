@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import logging.handlers
-import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -177,7 +176,7 @@ def _parse_cors_origins(env_value: str | None) -> list[str]:
     return [o.strip() for o in env_value.split(",") if o.strip()]
 
 
-_allowed_origins = _parse_cors_origins(os.getenv("CORS_ORIGINS"))
+_allowed_origins = _parse_cors_origins(get_settings().cors_origins)
 
 app.add_middleware(
     CORSMiddleware,

@@ -21,6 +21,12 @@ updates:
       npm-minor-patch:
         update-types: ["minor", "patch"]
     labels: ["dependencies", "javascript"]
+    ignore:
+      # typescript-eslint 8 declares `typescript >=4.8.4 <6.1.0`; with
+      # TypeScript 7 installed ESLint fails to start. Lift this once
+      # typescript-eslint supports TypeScript 7.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

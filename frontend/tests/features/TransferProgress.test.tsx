@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -69,6 +71,18 @@ afterEach(() => {
 });
 
 describe('TransferProgress', () => {
+  it('subscribes only to events the server forwards', () => {
+    // The route drops every event type that is not in its _TRANSFER_EVENTS set.
+    const route = readFileSync(resolve(__dirname, '../../../app/routes/transfer.py'), 'utf8');
+    const block = /_TRANSFER_EVENTS = frozenset\(\s*\{([^}]*)\}/.exec(route)?.[1] ?? '';
+    const forwarded = [...block.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]);
+
+    const source = renderProgress();
+
+    expect(forwarded).toContain('progress');
+    expect(forwarded).toEqual(expect.arrayContaining(Object.keys(source.listeners)));
+  });
+
   it('says the chat is being read while there is no plan yet', () => {
     renderProgress({ ...RUNNING, total_messages: 0, transferred_count: 0, percent: 0 });
 

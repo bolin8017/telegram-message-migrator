@@ -33,9 +33,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/transfer", tags=["transfer"])
 
+# Event types the progress stream forwards. An event the engine broadcasts but
+# this set lacks never reaches the browser; tests/test_progress_stream.py
+# compares the two.
 _TRANSFER_EVENTS = frozenset(
     {
         "progress",
+        "file_progress",
         "job_completed",
         "job_failed",
         "job_cancelled",

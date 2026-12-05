@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- File download and upload progress now reaches the progress view. The engine broadcast it and the view listened for it, but the progress stream did not forward that event type. Tests now compare the engine's events, the stream's list and the view's subscriptions.
 - The daily message cap no longer starts from zero after a server restart (or, on a hosted instance, after an idle session was unloaded). The count was kept in memory only. When a job starts, the messages its owner's jobs transferred in the last 24 hours now count against the cap, and the 24-hour window is taken to have begun with the first of them. One hosted user's messages do not count against another's.
 
 ### Security

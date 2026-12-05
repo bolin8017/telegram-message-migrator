@@ -10,53 +10,82 @@ type LoginPhase = 'phone' | 'code' | '2fa';
 interface LoginStepProps {
   account: AccountKey;
   onNext: () => void;
+  /** Multi-user wizard only: go back to the API credentials step. */
+  onChangeCredentials?: () => void;
 }
+
+const RATE_LIMITED = 'Too many attempts. Please wait a few minutes and try again.';
+const UNEXPECTED = 'An unexpected error occurred. Please try again.';
 
 const ACCOUNT_LABELS: Record<AccountKey, string> = {
   account_a: 'Account A (Source)',
   account_b: 'Account B (Destination)',
 };
 
-export default function LoginStep({ account, onNext }: LoginStepProps) {
+export default function LoginStep({ account, onNext, onChangeCredentials }: LoginStepProps) {
   const [phase, setPhase] = useState<LoginPhase>('phone');
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [floodWaitSeconds, setFloodWaitSeconds] = useState<number | null>(null);
 
   const setAccount = useAuthStore((s) => s.setAccount);
 
-  async function handleSendCode(e: React.FormEvent) {
-    e.preventDefault();
+  /** Show what went wrong. Returns the ApiError so callers can react to its status. */
+  function reportError(err: unknown): ApiError | null {
+    if (!(err instanceof ApiError)) {
+      setError(UNEXPECTED);
+      return null;
+    }
+    if (err.status === 429 && err.waitSeconds) {
+      setFloodWaitSeconds(err.waitSeconds);
+    } else if (err.status === 429) {
+      setError(RATE_LIMITED);
+    } else {
+      // The server's own message says which input was wrong (phone number,
+      // code, password, or the API credentials).
+      setError(err.detail);
+    }
+    return err;
+  }
+
+  /** Request a login code; used for the first request and for "Resend code". */
+  async function requestCode(isResend: boolean) {
     setError(null);
+    setNotice(null);
     setLoading(true);
     try {
       await sendCode(account, phone);
+      setCode('');
       setPhase('code');
+      if (isResend) setNotice('A new code was sent. Codes sent earlier no longer work.');
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429 && err.waitSeconds) {
-          setFloodWaitSeconds(err.waitSeconds);
-        } else if (err.status === 422) {
-          setError('Invalid phone number');
-        } else if (err.status === 409) {
-          setError('Login already in progress for this number');
-        } else {
-          setError(err.detail);
-        }
-      } else {
-        setError('An unexpected error occurred. Please try again.');
-      }
+      reportError(err);
     } finally {
       setLoading(false);
     }
   }
 
+  function handleSendCode(e: React.FormEvent) {
+    e.preventDefault();
+    void requestCode(false);
+  }
+
+  function backToPhone() {
+    setError(null);
+    setNotice(null);
+    setCode('');
+    setPassword('');
+    setPhase('phone');
+  }
+
   async function handleSubmitCode(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setLoading(true);
     try {
       const result = await submitCode(account, code);
@@ -67,17 +96,8 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
         onNext();
       }
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429 && err.waitSeconds) {
-          setFloodWaitSeconds(err.waitSeconds);
-        } else if (err.status === 422) {
-          setError(err.detail.includes('expired') ? 'Code expired' : 'Invalid code');
-        } else {
-          setError(err.detail);
-        }
-      } else {
-        setError('An unexpected error occurred. Please try again.');
-      }
+      // 400: the login in progress expired or is gone; a new code is needed.
+      if (reportError(err)?.status === 400) setPhase('phone');
     } finally {
       setLoading(false);
     }
@@ -86,6 +106,7 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
   async function handleSubmit2FA(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setLoading(true);
     try {
       const result = await submit2FA(account, password);
@@ -94,17 +115,7 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
         onNext();
       }
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429 && err.waitSeconds) {
-          setFloodWaitSeconds(err.waitSeconds);
-        } else if (err.status === 422) {
-          setError('Incorrect 2FA password');
-        } else {
-          setError(err.detail);
-        }
-      } else {
-        setError('An unexpected error occurred. Please try again.');
-      }
+      if (reportError(err)?.status === 400) setPhase('phone');
     } finally {
       setLoading(false);
     }
@@ -141,6 +152,12 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
         </div>
       )}
 
+      {notice && (
+        <div className="alert alert-info">
+          <span>{notice}</span>
+        </div>
+      )}
+
       {phase === 'phone' && (
         <form onSubmit={handleSendCode} className="space-y-4">
           <div className="form-control">
@@ -159,7 +176,14 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
               required
             />
           </div>
-          <div className="card-actions justify-end pt-2">
+          <div className="card-actions justify-between items-center pt-2">
+            {onChangeCredentials ? (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onChangeCredentials} disabled={loading}>
+                Change API credentials
+              </button>
+            ) : (
+              <span />
+            )}
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading && <span className="loading loading-spinner loading-sm" />}
               Send Code
@@ -188,7 +212,16 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
               required
             />
           </div>
-          <div className="card-actions justify-end pt-2">
+          <p className="text-sm text-base-content/60">Code sent to {phone}.</p>
+          <div className="card-actions justify-between items-center pt-2">
+            <div className="flex gap-1">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void requestCode(true)} disabled={loading}>
+                Resend code
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={backToPhone} disabled={loading}>
+                Use a different number
+              </button>
+            </div>
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading && <span className="loading loading-spinner loading-sm" />}
               Verify Code
@@ -213,7 +246,10 @@ export default function LoginStep({ account, onNext }: LoginStepProps) {
               required
             />
           </div>
-          <div className="card-actions justify-end pt-2">
+          <div className="card-actions justify-between items-center pt-2">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={backToPhone} disabled={loading}>
+              Start over
+            </button>
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading && <span className="loading loading-spinner loading-sm" />}
               Submit Password

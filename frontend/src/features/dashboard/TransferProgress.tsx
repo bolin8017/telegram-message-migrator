@@ -8,8 +8,11 @@ import {
 } from '../../api/transfer';
 import { useTransferStore, type BackendProgress } from '../../stores/transferStore';
 import { useSSE } from '../../hooks/useSSE';
+import { markJobDismissed } from './dismissedJob';
 import FloodWaitTimer from '../../components/FloodWaitTimer';
 import type { TransferStatus as TransferStatusType } from '../../types/api';
+
+const TERMINAL_EVENTS = ['job_completed', 'job_failed', 'job_cancelled'] as const;
 
 function formatTime(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -74,9 +77,14 @@ export default function TransferProgress() {
     setStatus('completed');
   }, [setStatus]);
 
-  const handleFailed = useCallback(() => {
-    setStatus('failed');
-  }, [setStatus]);
+  const handleFailed = useCallback(
+    (data: unknown) => {
+      setStatus('failed');
+      const reason = (data as { error?: string } | null)?.error;
+      if (reason) updateProgress({ last_error: reason });
+    },
+    [setStatus, updateProgress],
+  );
 
   const handleCancelled = useCallback(() => {
     setStatus('cancelled');
@@ -127,6 +135,7 @@ export default function TransferProgress() {
     },
     onOpen: handleOpen,
     onError: handleSSEError,
+    closeOn: TERMINAL_EVENTS,
   });
 
   // ── Pause / Resume / Cancel mutations ────────────────
@@ -207,7 +216,14 @@ export default function TransferProgress() {
 
         {isTerminal && (
           <div className="card-actions justify-end mt-2">
-            <button type="button" className="btn btn-primary" onClick={reset}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                markJobDismissed(jobId);
+                reset();
+              }}
+            >
               New Transfer
             </button>
           </div>

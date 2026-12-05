@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { describeTransferDuration, formatDuration, formatLocalTime, type TransferPace } from '../../src/utils/duration';
 
-const PACE: TransferPace = { daily_cap: 1500, session_days: null, seconds_per_message: { forward: 4.5, copy: 4.95 } };
+const PACE: TransferPace = {
+  daily_cap: 1500,
+  session_days: null,
+  max_messages: null,
+  seconds_per_message: { forward: 4.5, copy: 4.95 },
+};
 
 describe('formatDuration', () => {
   it.each([
@@ -50,6 +55,25 @@ describe('describeTransferDuration', () => {
     const text = describeTransferDuration(50000, 'forward', { ...PACE, session_days: 7 });
 
     expect(text).toMatch(/continue it from this page\. The job ends if you do not open this site for 7 days\.$/);
+  });
+
+  it('estimates only what one job transfers when the instance limits a job', () => {
+    // 200,000 messages, but a job stops at 50,000: 33 days of waiting plus the last 500 messages.
+    const text = describeTransferDuration(200000, 'forward', { ...PACE, max_messages: 50000 });
+
+    expect(text).toMatch(/^One job transfers at most 50,000 messages; the rest needs another job afterwards\. /);
+    expect(text).toContain('so the first 50,000 take about 33 days.');
+    expect(text).not.toContain('133 days');
+  });
+
+  it('does not mention the limit for a job within it', () => {
+    const text = describeTransferDuration(1200, 'forward', { ...PACE, max_messages: 50000 });
+
+    expect(text).toBe('Takes about 1 h 30 min at the current rate limits.');
+  });
+
+  it('calls the time a lower bound when the message count is one', () => {
+    expect(describeTransferDuration(1200, 'forward', PACE, true)).toMatch(/^Takes at least 1 h 30 min/);
   });
 
   it('says nothing for an empty job', () => {

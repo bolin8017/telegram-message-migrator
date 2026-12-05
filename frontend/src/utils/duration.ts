@@ -3,6 +3,8 @@ export interface TransferPace {
   daily_cap: number;
   /** Hosted mode: days without a visit after which the session, and its job, ends. */
   session_days: number | null;
+  /** Hosted mode: one job transfers at most this many messages. */
+  max_messages: number | null;
   seconds_per_message: { forward: number; copy: number };
 }
 
@@ -38,22 +40,39 @@ export function formatLocalTime(isoInstant: string): string {
  * Past the daily cap the job waits for a new 24-hour window after each full
  * day's worth, so the time is those waits plus the sending time of the last
  * batch.
+ *
+ * Where the instance limits a job, the estimate covers what one job
+ * transfers, and says so. *totalIsLowerBound*: the message estimate was cut
+ * short, so the real job is at least this long.
  */
-export function describeTransferDuration(count: number, mode: 'forward' | 'copy', pace: TransferPace): string {
-  if (count <= 0) return '';
+export function describeTransferDuration(
+  total: number,
+  mode: 'forward' | 'copy',
+  pace: TransferPace,
+  totalIsLowerBound = false,
+): string {
+  if (total <= 0) return '';
+  const count = pace.max_messages != null ? Math.min(total, pace.max_messages) : total;
+  const limited = count < total;
+  const limit = limited
+    ? `One job transfers at most ${count.toLocaleString()} messages; the rest needs another job afterwards. `
+    : '';
   const perMessage = pace.seconds_per_message[mode];
-  // Copy speed depends on file sizes; the server's figure is for text only.
-  const qualifier = mode === 'copy' ? 'at least' : 'about';
+  // Copy speed depends on file sizes (the server's figure is for text only), and
+  // the count itself may be a lower bound when the estimate stopped reading early.
+  const qualifier = mode === 'copy' || (totalIsLowerBound && !limited) ? 'at least' : 'about';
   if (count <= pace.daily_cap) {
-    return `Takes ${qualifier} ${formatDuration(count * perMessage)} at the current rate limits.`;
+    const what = limited ? `The first ${count.toLocaleString()} take` : 'Takes';
+    return `${limit}${what} ${qualifier} ${formatDuration(count * perMessage)} at the current rate limits.`;
   }
   const fullDays = Math.floor((count - 1) / pace.daily_cap);
   const lastBatch = count - fullDays * pace.daily_cap;
-  const total = formatDuration(fullDays * DAY + lastBatch * perMessage);
+  const duration = formatDuration(fullDays * DAY + lastBatch * perMessage);
+  const what = limited ? `the first ${count.toLocaleString()} take` : 'this takes';
   const visit =
     pace.session_days != null ? ` The job ends if you do not open this site for ${pace.session_days} days.` : '';
   return (
-    `At most ${pace.daily_cap.toLocaleString()} messages are sent per day, so this takes ${qualifier} ${total}. ` +
+    `${limit}At most ${pace.daily_cap.toLocaleString()} messages are sent per day, so ${what} ${qualifier} ${duration}. ` +
     'The job waits for each new day and continues by itself. ' +
     `After a server restart it waits for you to continue it from this page.${visit}`
   );

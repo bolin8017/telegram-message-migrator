@@ -103,8 +103,10 @@ export default function LandingPage() {
             <div className="collapse-title font-semibold">Minimal Data</div>
             <div className="collapse-content">
               <p>
-                No message content stored. Transfer state lives in RAM only.
-                Only encrypted credentials persist in the database.
+                No message text or media is stored. The server keeps your
+                encrypted credentials and, so that nothing is sent twice, a
+                record of each transfer: its settings and the ids of the
+                messages it handled.
               </p>
             </div>
           </div>
@@ -178,9 +180,14 @@ export default function LandingPage() {
             </div>
             <div className="collapse-content">
               <p>
-                Only encrypted API credentials and session metadata. No messages
-                are ever stored. Transfer history and progress live in memory
-                only and are lost on restart.
+                Your encrypted API credentials and Telegram sessions, session
+                metadata, which days of a chat have messages (for the
+                calendar), and a record of each transfer: the settings you
+                chose, including any filter keywords, and the ids of the
+                messages it handled, so that starting the same transfer again
+                sends nothing twice. Message text and media are never stored.
+                Everything is removed by &quot;Delete All My Data&quot; in
+                Settings, and when your session expires.
               </p>
             </div>
           </div>

@@ -192,7 +192,7 @@ async def shutdown_context(ctx: UserContext) -> None:
     """Stop a context's work and disconnect its Telegram clients (best effort)."""
     try:
         if getattr(ctx.engine, "is_running", False) is True:
-            ctx.engine.cancel()
+            await ctx.engine.stop()  # its last record is written before anyone deletes the user's rows
         if getattr(ctx.live_forwarder, "active", False) is True:
             await ctx.live_forwarder.stop()
     except Exception:
@@ -221,7 +221,6 @@ def attach_runtime(ctx: UserContext, app) -> None:
             session_manager=ctx.session_manager,
             semaphore=getattr(app.state, "semaphore", None),
             max_messages=s.max_messages_per_job,
-            persist_checkpoints=False,  # multi-user: RAM only
         )
     if ctx.live_forwarder is None:
         ctx.live_forwarder = LiveForwarder(session_manager=ctx.session_manager)

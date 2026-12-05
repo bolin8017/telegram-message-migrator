@@ -142,6 +142,9 @@ class TransferProgress(BaseModel):
     # Set when the job's message limit left newer messages untransferred.
     remaining_count: int = 0
     remaining_from: str | None = None  # date (YYYY-MM-DD) of the first message left
+    # Messages in the range that an earlier job already transferred along the same
+    # route. They are part of skipped_count; this says why they were not sent.
+    already_transferred_count: int = 0
     # Set while the job waits at the daily cap: when it sends again (ISO 8601, UTC).
     daily_cap_resume_at: str | None = None
 

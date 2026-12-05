@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from ..database import delete_cached_message_dates, delete_user_session, get_db
+from ..database import delete_cached_message_dates, delete_transfers_of_owner, delete_user_session, get_db
 from ..middleware import hash_token, require_multi_user
 from ..user_context import UserContext, remove_context
 
@@ -28,9 +28,10 @@ async def delete_user_data(ctx: UserContext = Depends(require_multi_user)):
     """
     token = ctx.session_token
 
-    # Step 1: Cancel active transfer
-    if ctx.engine and hasattr(ctx.engine, "cancel"):
-        ctx.engine.cancel()
+    # Step 1: Stop the active transfer and wait for it, so that it cannot
+    # record a message after its records are deleted below.
+    if ctx.engine and hasattr(ctx.engine, "stop"):
+        await ctx.engine.stop()
 
     # Step 2: Stop live forwarder
     if ctx.live_forwarder and hasattr(ctx.live_forwarder, "stop"):
@@ -63,6 +64,7 @@ async def delete_user_data(ctx: UserContext = Depends(require_multi_user)):
     try:
         await delete_user_session(db, hash_token(token))
         await delete_cached_message_dates(db, cache_owners)
+        await delete_transfers_of_owner(db, ctx.user_id)
     finally:
         await db.close()
 

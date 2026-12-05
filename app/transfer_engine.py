@@ -132,6 +132,7 @@ class TransferEngine(EventBroadcaster):
         # step from outside: whether the message arrived would be unknown.
         self._in_transfer = False
         self._started = False  # the job task has begun executing
+        self._owner_user_id: int | None = None  # hosted user the current job belongs to
         self._effective_mode: str = "forward"
         self._relay_a = None
         self._relay_b = None
@@ -163,6 +164,7 @@ class TransferEngine(EventBroadcaster):
             "elapsed": round(self.progress.elapsed_seconds, 1),
             "remaining": self.progress.remaining_count,
             "remaining_from": self.progress.remaining_from,
+            "already_transferred": self.progress.already_transferred_count,
         }
         if self.status == TransferStatus.failed:
             summary["error"] = self.progress.last_error or "Unknown error"
@@ -175,12 +177,14 @@ class TransferEngine(EventBroadcaster):
         """True while the job task exists and has not finished."""
         return self._task is not None and not self._task.done()
 
-    async def start(self, config: TransferJobCreate) -> str:
+    async def start(self, config: TransferJobCreate, owner_user_id: int | None = None) -> str:
+        """Start a job. *owner_user_id* is the hosted user it belongs to (None: single-user)."""
         # Guard against concurrent jobs
         if self.is_running:
             raise RuntimeError("A transfer is already in progress")
 
-        self.job_id = str(uuid.uuid4())[:8]
+        self.job_id = uuid.uuid4().hex
+        self._owner_user_id = owner_user_id
         self.config = config
         self.status = TransferStatus.pending
         self.progress = TransferProgress()
@@ -205,6 +209,7 @@ class TransferEngine(EventBroadcaster):
                     config.mode.value,
                     config.target_type.value,
                     config.model_dump(mode="json"),
+                    owner_user_id=owner_user_id,
                 )
             finally:
                 await db.close()
@@ -238,6 +243,12 @@ class TransferEngine(EventBroadcaster):
         # ever running its cleanup; _run() notices the flag instead.
         if self.is_running and self._started and not self._in_transfer:
             self._task.cancel()
+
+    async def stop(self) -> None:
+        """Cancel the job and wait until it has ended and written its last record."""
+        self.cancel()
+        if self._task is not None:
+            await asyncio.wait({self._task})
 
     async def _sleep(self, seconds: float) -> None:
         """Sleep that returns early when the job is cancelled."""
@@ -384,14 +395,21 @@ class TransferEngine(EventBroadcaster):
             if self._persist_checkpoints:
                 source_id = await self._session_manager.get_account_id(source_account)
                 dest_id = await self._session_manager.get_account_id(target_account)
-                await adopt_unrouted_transfers(db, source_account, source_id, dest_id)
+                if self._owner_user_id is None:
+                    await adopt_unrouted_transfers(db, source_account, source_id, dest_id)
                 await set_transfer_route(db, self.job_id, source_id, dest_id)
                 processed = await get_processed_msg_ids(db, self.job_id)
                 processed |= await get_done_msg_ids_for_route(
-                    db, source_id, cfg.source_chat_id, dest_id, cfg.target_type.value, cfg.target_chat_id
+                    db,
+                    source_id,
+                    cfg.source_chat_id,
+                    dest_id,
+                    cfg.target_type.value,
+                    cfg.target_chat_id,
+                    owner_user_id=self._owner_user_id,
                 )
             else:
-                processed = set()  # no persistent dedup in multi-user mode
+                processed = set()
 
             # Both this read and copy mode's later range reads are plain
             # newest-to-oldest history reads. An earlier version of this file noted
@@ -542,6 +560,7 @@ class TransferEngine(EventBroadcaster):
 
         plan = _Plan()
         skipped = 0
+        already_transferred = 0
         # offset_date is an exclusive upper bound; one day later covers date_to's whole day.
         read_kwargs: dict = {"offset_date": date_to + timedelta(days=1)} if date_to else {}
         last_id = 0
@@ -558,7 +577,11 @@ class TransferEngine(EventBroadcaster):
                         break  # older than the range: nothing further back is wanted
                     if date_to and msg.date and msg.date > date_to:
                         continue
-                    if msg.id in processed or not self._wanted(msg, cfg, whitelist, blacklist):
+                    if msg.id in processed:
+                        already_transferred += 1
+                        skipped += 1
+                        continue
+                    if not self._wanted(msg, cfg, whitelist, blacklist):
                         skipped += 1
                         continue
                     is_preview = isinstance(msg.media, types.MessageMediaWebPage)
@@ -582,6 +605,7 @@ class TransferEngine(EventBroadcaster):
             )
 
         self.progress.skipped_count = skipped
+        self.progress.already_transferred_count = already_transferred
         self.progress.total_messages = len(plan) + skipped
         return plan
 

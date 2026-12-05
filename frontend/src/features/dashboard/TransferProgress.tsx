@@ -72,6 +72,7 @@ export default function TransferProgress() {
   const remainingFrom = useTransferStore((s) => s.remainingFrom);
   const mode = useTransferStore((s) => s.mode);
   const dailyCapResumeAt = useTransferStore((s) => s.dailyCapResumeAt);
+  const alreadyTransferredCount = useTransferStore((s) => s.alreadyTransferredCount);
   const fileProgress = useTransferStore((s) => s.fileProgress);
   const issues = useTransferStore((s) => s.issues);
   const issueCount = useTransferStore((s) => s.issueCount);
@@ -115,9 +116,16 @@ export default function TransferProgress() {
 
   const handleCompleted = useCallback(
     (data: unknown) => {
-      const summary = data as { remaining?: number; remaining_from?: string | null } | null;
+      const summary = data as {
+        remaining?: number;
+        remaining_from?: string | null;
+        already_transferred?: number;
+      } | null;
       if (summary?.remaining !== undefined) {
         updateProgress({ remaining_count: summary.remaining, remaining_from: summary.remaining_from ?? null });
+      }
+      if (summary?.already_transferred !== undefined) {
+        updateProgress({ already_transferred_count: summary.already_transferred });
       }
       setStatus('completed');
     },
@@ -245,6 +253,13 @@ export default function TransferProgress() {
     status === 'completed' || status === 'failed' || status === 'cancelled';
   const isRunning = status === 'running';
   const isPaused = status === 'paused';
+  // A second run of the same transfer skips what the first one sent.
+  const alreadyTransferredNote =
+    alreadyTransferredCount > 0
+      ? `${alreadyTransferredCount.toLocaleString()} ${alreadyTransferredCount === 1 ? 'message was' : 'messages were'} already transferred by an earlier job and are not sent again.`
+      : '';
+  const nothingLeftToSend =
+    alreadyTransferredCount > 0 && transferredCount === 0 && failedCount === 0 && skippedCount === alreadyTransferredCount;
   // Running, but nothing counted yet: the plan is still being built.
   const isPlanning = isRunning && totalMessages === 0 && transferredCount === 0 && skippedCount === 0;
 
@@ -260,13 +275,24 @@ export default function TransferProgress() {
         {/* ── Terminal states ────────────────────────── */}
         {status === 'completed' && (
           <div className="alert alert-success">
-            <div>
-              <p className="font-medium">Transfer completed!</p>
-              <p className="text-sm">
-                {transferredCount.toLocaleString()} transferred, {failedCount}{' '}
-                failed, {skippedCount} skipped in {formatTime(elapsedSeconds)}
-              </p>
-            </div>
+            {nothingLeftToSend ? (
+              <div>
+                <p className="font-medium">Nothing left to send</p>
+                <p className="text-sm">
+                  All {alreadyTransferredCount.toLocaleString()} messages in this range were already transferred by
+                  an earlier job.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="font-medium">Transfer completed!</p>
+                <p className="text-sm">
+                  {transferredCount.toLocaleString()} transferred, {failedCount}{' '}
+                  failed, {skippedCount} skipped in {formatTime(elapsedSeconds)}
+                </p>
+                {alreadyTransferredNote && <p className="text-sm">{alreadyTransferredNote}</p>}
+              </div>
+            )}
           </div>
         )}
 
@@ -368,6 +394,10 @@ export default function TransferProgress() {
                   </span>
                 </div>
               </>
+            )}
+
+            {alreadyTransferredNote && (
+              <div className="text-sm text-base-content/60">{alreadyTransferredNote}</div>
             )}
 
             {/* How messages are being transferred (can differ from what was asked for) */}

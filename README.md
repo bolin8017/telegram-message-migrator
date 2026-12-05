@@ -109,6 +109,7 @@ Run backend and frontend in separate terminals during development.
 
 - **Encryption**: Telegram sessions encrypted at rest with AES-256-GCM; per-user keys derived via HKDF
 - **No message content is stored**: messages are streamed through the server, never persisted. To draw the calendar, the app caches which days of a month have messages in a chat (dates only, keyed by Telegram account id); the cache is removed on logout and on "delete my data", and in multi-user mode after the session lifetime
+- **What a hosted instance keeps about a transfer**: one record per job with the settings chosen (chat ids, mode, date range, filters including any keywords typed in), the Telegram ids of the two accounts, and for each message its id, whether it was sent, skipped or failed, a short reason such as "Poll could not be copied", and the time. This is what lets the same transfer be started again, after a restart or from another device, without sending anything twice. The records belong to the user who started the job, are deleted by "Delete All My Data", and are deleted when that user's last session ends (`SESSION_EXPIRY_DAYS` without a visit, 7 by default)
 - **Open source**: full codebase available for audit
 - **Vulnerability reports**: see [SECURITY.md](SECURITY.md)
 

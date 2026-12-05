@@ -222,14 +222,20 @@ async def _finalize_login(request: Request, ctx: UserContext, sm: SessionManager
     except (TimeoutError, OSError, errors.RPCError):
         logger.warning("Failed to get user info for %s after login", account, exc_info=True)
 
-    result: dict = {"status": "success", "user": AccountInfo(**info).model_dump() if info else None}
     if not get_settings().single_user_mode:
         try:
             await _persist_login(request, ctx, account)
         except Exception:
-            logger.exception("Failed to store login in the session")
-            result["warning"] = "Session setup incomplete. Some features may not work until you re-login."
-    return result
+            # A login that is not in the session row would vanish at the next
+            # restart and has no transfer engine. Undo it, so the user is either
+            # logged in for good or can simply try again.
+            logger.exception("Failed to store login in the session; logging %s out again", account)
+            try:
+                await sm.logout(account)
+            except (TimeoutError, OSError, errors.RPCError):
+                logger.warning("Could not log %s out after a failed login", account, exc_info=True)
+            raise HTTPException(status_code=500, detail="The login could not be saved. Please try again.")
+    return {"status": "success", "user": AccountInfo(**info).model_dump() if info else None}
 
 
 @router.post("/submit-code/{account}")

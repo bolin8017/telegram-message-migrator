@@ -9,7 +9,14 @@ from fastapi.responses import JSONResponse
 from ..config import get_settings
 from ..crypto import derive_key, encrypt
 from ..database import create_user_session, get_db
-from ..middleware import create_session_cookie, extract_ip_prefix, hash_token, hash_user_agent
+from ..middleware import (
+    admit_context,
+    create_session_cookie,
+    extract_ip_prefix,
+    hash_token,
+    hash_user_agent,
+    set_session_cookie,
+)
 from ..models import SetupCredentialsRequest
 from ..rate_limiter import RateLimiter
 from ..telegram_client import SessionManager
@@ -17,7 +24,7 @@ from ..user_context import (
     RegistryFullError,
     SessionLimitError,
     UserContext,
-    register_context,
+    remove_context,
 )
 from .auth import limiter
 
@@ -64,24 +71,8 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
     ua_hash = hash_user_agent(request.headers.get("user-agent", ""))
     ip_pfx = extract_ip_prefix(request.client.host if request.client else "")
 
-    # Store in DB
-    db = await get_db()
-    try:
-        await create_user_session(
-            db,
-            user_id=temp_user_id,
-            session_token_hash=token_hash,
-            encrypted_session_a=None,
-            encrypted_session_b=None,
-            encrypted_credentials=creds_blob,
-            encryption_version=1,
-            user_agent_hash=ua_hash,
-            ip_prefix=ip_pfx,
-        )
-    finally:
-        await db.close()
-
-    # Create a minimal UserContext with SessionManager
+    # Take a registry slot first (unloading an idle session if needed), so a
+    # refused request leaves nothing behind in the database.
     sm = SessionManager(api_id=body.api_id, api_hash=body.api_hash)
     ctx = UserContext(
         user_id=temp_user_id,
@@ -94,18 +85,30 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
         ip_prefix=ip_pfx,
     )
     try:
-        register_context(ctx, max_contexts=s.max_user_contexts, max_per_user=s.max_sessions_per_user)
+        await admit_context(ctx)
     except (RegistryFullError, SessionLimitError) as e:
         raise HTTPException(status_code=503, detail=str(e))
 
-    # Set session cookie in response
+    try:
+        db = await get_db()
+        try:
+            await create_user_session(
+                db,
+                user_id=temp_user_id,
+                session_token_hash=token_hash,
+                encrypted_session_a=None,
+                encrypted_session_b=None,
+                encrypted_credentials=creds_blob,
+                encryption_version=1,
+                user_agent_hash=ua_hash,
+                ip_prefix=ip_pfx,
+            )
+        finally:
+            await db.close()
+    except Exception:
+        remove_context(token)
+        raise
+
     response = JSONResponse({"status": "credentials_saved"})
-    response.set_cookie(
-        "session_id",
-        token,
-        httponly=True,
-        samesite="strict",
-        secure=not s.single_user_mode,  # secure in production
-        max_age=s.session_expiry_days * 86400,
-    )
+    set_session_cookie(response, token)
     return response

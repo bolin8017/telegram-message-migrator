@@ -287,10 +287,14 @@ async def get_user_session_count(db: aiosqlite.Connection, user_id: int) -> int:
     return row[0] if row else 0
 
 
-async def update_session_last_active(db: aiosqlite.Connection, session_token_hash: str) -> None:
+async def update_session_last_active(
+    db: aiosqlite.Connection,
+    session_token_hash: str,
+    when: datetime | None = None,
+) -> None:
     await db.execute(
         "UPDATE user_sessions SET last_active = ? WHERE session_token_hash = ?",
-        (_now(), session_token_hash),
+        (when.isoformat() if when else _now(), session_token_hash),
     )
     await db.commit()
 
@@ -380,6 +384,23 @@ async def cleanup_expired_sessions(db: aiosqlite.Connection, expiry_days: int) -
     )
     await db.commit()
     return cursor.rowcount
+
+
+async def cleanup_unfinished_sessions(db: aiosqlite.Connection, max_age: timedelta) -> int:
+    """Delete sessions that never completed a Telegram login and went quiet."""
+    cutoff = (datetime.now(UTC) - max_age).isoformat()
+    cursor = await db.execute(
+        """DELETE FROM user_sessions
+           WHERE encrypted_session_a IS NULL AND encrypted_session_b IS NULL AND last_active < ?""",
+        (cutoff,),
+    )
+    await db.commit()
+    return cursor.rowcount
+
+
+async def get_session_token_hashes(db: aiosqlite.Connection) -> set[str]:
+    cursor = await db.execute("SELECT session_token_hash FROM user_sessions")
+    return {row[0] for row in await cursor.fetchall()}
 
 
 # ---------------------------------------------------------------------------

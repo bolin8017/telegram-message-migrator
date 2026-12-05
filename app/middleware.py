@@ -8,7 +8,14 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
 
-from .user_context import UserContext, get_context, register_context, remove_context
+from .user_context import (
+    RegistryFullError,
+    UserContext,
+    get_context,
+    pick_eviction_candidate,
+    register_context,
+    remove_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +143,66 @@ async def _get_or_rebuild(token: str, request: Request) -> UserContext | None:
     finally:
         if not lock.locked():
             _rebuild_locks.pop(token, None)
+
+
+def set_session_cookie(response, token: str) -> None:
+    """Set (or renew) the session cookie; its lifetime restarts on each call."""
+    from .config import get_settings
+
+    s = get_settings()
+    response.set_cookie(
+        "session_id",
+        token,
+        httponly=True,
+        samesite="strict",
+        secure=not s.single_user_mode,
+        max_age=s.session_expiry_days * 86400,
+    )
+
+
+async def admit_context(ctx: UserContext) -> None:
+    """Register *ctx*, unloading the idlest session if the registry is full.
+
+    The unloaded session keeps its database row, so its next request
+    rebuilds it. Sessions doing work are never unloaded.
+
+    Raises:
+        RegistryFullError: Every session in memory is busy.
+        SessionLimitError: The per-user limit is reached.
+    """
+    from .config import get_settings
+
+    s = get_settings()
+    limits = {"max_contexts": s.max_user_contexts, "max_per_user": s.max_sessions_per_user}
+    try:
+        register_context(ctx, **limits)
+        return
+    except RegistryFullError:
+        victim = pick_eviction_candidate()
+        if victim is None:
+            raise
+    # No await between removing the victim and registering the newcomer, so
+    # no other request can take the freed slot.
+    remove_context(victim.session_token)
+    register_context(ctx, **limits)
+    logger.info("Registry full: unloaded idle session of user %d", victim.user_id)
+    await shutdown_context(victim)
+
+
+async def shutdown_context(ctx: UserContext) -> None:
+    """Stop a context's work and disconnect its Telegram clients (best effort)."""
+    try:
+        if getattr(ctx.engine, "is_running", False) is True:
+            ctx.engine.cancel()
+        if getattr(ctx.live_forwarder, "active", False) is True:
+            await ctx.live_forwarder.stop()
+    except Exception:
+        logger.warning("Failed to stop work for user %d", ctx.user_id, exc_info=True)
+    if ctx.session_manager is not None:
+        try:
+            await ctx.session_manager.disconnect_all()
+        except Exception:
+            logger.warning("Failed to disconnect clients for user %d", ctx.user_id, exc_info=True)
 
 
 def attach_runtime(ctx: UserContext, app) -> None:
@@ -330,14 +397,16 @@ async def _rebuild_user_context(token: str, request: Request) -> UserContext | N
         )
         if has_login:
             attach_runtime(ctx, request.app)
-        register_context(
-            ctx,
-            max_contexts=settings.max_user_contexts,
-            max_per_user=settings.max_sessions_per_user,
-        )
+        try:
+            await admit_context(ctx)
+        except RegistryFullError:
+            await shutdown_context(ctx)
+            raise HTTPException(status_code=503, detail="Server is at capacity. Please try again later.") from None
         logger.info("Rebuilt user context for user %d from DB", user_id)
         return ctx
 
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Unexpected error rebuilding user context")
         remove_context(token)

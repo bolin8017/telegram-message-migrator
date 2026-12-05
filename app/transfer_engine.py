@@ -85,9 +85,14 @@ class TransferEngine(EventBroadcaster):
 
     # ── Job lifecycle ─────────────────────────────────
 
+    @property
+    def is_running(self) -> bool:
+        """True while the job task exists and has not finished."""
+        return self._task is not None and not self._task.done()
+
     async def start(self, config: TransferJobCreate) -> str:
         # Guard against concurrent jobs
-        if self._task and not self._task.done():
+        if self.is_running:
             raise RuntimeError("A transfer is already in progress")
 
         self.job_id = str(uuid.uuid4())[:8]

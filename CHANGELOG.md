@@ -8,11 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Multi-user sessions now end `SESSION_EXPIRY_DAYS` after the last request instead of that long after creation: activity is written to the session row, and the cookie is renewed on each visit. Before, a session (and any live forwarding it ran) was cut off seven days after setup no matter how recently it was used. Sessions that never complete a Telegram login are removed after one hour without a request.
 - **Breaking for LAN setups:** `docker-compose.yml` now publishes the app on `127.0.0.1` instead of every interface. Single-user mode has no authentication, so the old default exposed both logged-in Telegram accounts to anyone who could reach the port. If you open the UI from another machine, use an SSH tunnel or set `BIND_ADDR=0.0.0.0` in `.env` (new, documented in `.env.example` and the README). The production overlay is unaffected.
 - CI now runs the full frontend production build (`npm run build`) on pull requests. Before, only `tsc -b` ran there and `vite build` first ran in the Docker job after merge, so a change that broke the bundle could merge with green checks.
 
 ### Fixed
 
+- Multi-user mode: a full session registry no longer turns new visitors away while idle sessions hold the slots. The least recently active session that is not running a transfer or live forwarding is unloaded from memory and restored from the database on its next request; only when every session in memory is busy does the server answer 503. A refused setup no longer leaves a row in the database, and a session restored at capacity gets 503 instead of being treated as logged out.
 - Multi-user mode: a restart no longer logs users out of the routes they actually use. Chats, transfers, live forwarding and `/api/auth/status` only looked in the in-memory registry, so after every deploy a valid cookie got "not logged in" and the session stored in SQLite was never read. All routes now resolve the caller through one dependency that rebuilds the session from the database, including its transfer engine and live forwarder, and concurrent requests rebuild it once. Sessions with both accounts logged in still need the encryption-key fix that follows.
 - Multi-user mode: pause, resume, cancel, status and the progress stream now apply the same session binding check as the other routes.
 - `OPERATIONS.md` restore steps no longer leave the database read-only for the app: restored files were chowned to `100:101` while the container runs as `999:999`, so the first write failed with "attempt to write a readonly database". The steps now set the owner by name inside the app image and end with a check that the database is intact and writable.

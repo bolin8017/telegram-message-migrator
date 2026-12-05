@@ -137,8 +137,8 @@ async def test_delete_user_data_returns_401_with_expired_session(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_user_data_cancels_engine_and_forwarder(monkeypatch, tmp_path):
-    """DELETE /api/user/data cancels active engine and stops live forwarder."""
+async def test_delete_user_data_stops_engine_and_forwarder(monkeypatch, tmp_path):
+    """DELETE /api/user/data stops the active engine (and waits for it) and the live forwarder."""
     monkeypatch.setenv("SINGLE_USER_MODE", "false")
     monkeypatch.setenv("SERVER_SECRET", TEST_SERVER_SECRET)
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test.db"))
@@ -148,7 +148,7 @@ async def test_delete_user_data_cancels_engine_and_forwarder(monkeypatch, tmp_pa
     await init_db()
 
     mock_engine = MagicMock()
-    mock_engine.cancel = MagicMock()
+    mock_engine.stop = AsyncMock()
     mock_forwarder = AsyncMock()
     mock_forwarder.stop = AsyncMock()
 
@@ -186,7 +186,7 @@ async def test_delete_user_data_cancels_engine_and_forwarder(monkeypatch, tmp_pa
         resp = await client.request("DELETE", "/api/user/data")
 
     assert resp.status_code == 200
-    mock_engine.cancel.assert_called_once()
+    mock_engine.stop.assert_awaited_once()
     mock_forwarder.stop.assert_awaited_once()
 
 

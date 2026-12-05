@@ -77,6 +77,7 @@ async def cleanup_sessions(settings) -> None:
         cleanup_expired_sessions,
         cleanup_message_date_cache,
         cleanup_unfinished_sessions,
+        delete_orphaned_transfers,
         get_db,
         get_session_token_hashes,
         update_session_last_active,
@@ -107,6 +108,16 @@ async def cleanup_sessions(settings) -> None:
         if hash_token(token) not in alive:
             remove_context(token)
             await shutdown_context(ctx)
+
+    # Job records do not outlive their user's sessions. This runs after the
+    # contexts above have stopped, so no job is still writing them.
+    db = await get_db()
+    try:
+        orphaned = await delete_orphaned_transfers(db)
+        if orphaned:
+            log.info("Removed the records of %d transfer jobs whose user has no session left", orphaned)
+    finally:
+        await db.close()
 
 
 async def _cleanup_loop(settings) -> None:

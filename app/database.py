@@ -149,6 +149,14 @@ _MIGRATIONS: list[list[str]] = [
         "ALTER TABLE transfers ADD COLUMN dest_account_id INTEGER",
         "CREATE INDEX idx_transfers_route ON transfers(source_account_id, source_chat_id, dest_account_id)",
     ],
+    # 5: transfers.owner_user_id — the hosted user a job belongs to (the
+    #    user_id of their session rows). Hosted jobs are recorded from this
+    #    version on; NULL marks a single-user instance's rows, which is what
+    #    every existing row is.
+    [
+        "ALTER TABLE transfers ADD COLUMN owner_user_id INTEGER",
+        "CREATE INDEX idx_transfers_owner ON transfers(owner_user_id)",
+    ],
 ]
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -210,12 +218,24 @@ async def create_transfer(
     mode: str,
     target_type: str,
     config: dict,
+    owner_user_id: int | None = None,
 ) -> None:
+    """Record a new job. *owner_user_id* is the hosted user it belongs to (None: single-user)."""
     await db.execute(
         """INSERT INTO transfers
-           (id, source_chat_id, dest_chat_id, mode, target_type, config_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (transfer_id, source_chat_id, dest_chat_id, mode, target_type, json.dumps(config), _now(), _now()),
+           (id, source_chat_id, dest_chat_id, mode, target_type, config_json, owner_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            transfer_id,
+            source_chat_id,
+            dest_chat_id,
+            mode,
+            target_type,
+            json.dumps(config),
+            owner_user_id,
+            _now(),
+            _now(),
+        ),
     )
     await db.commit()
 
@@ -285,10 +305,13 @@ async def adopt_unrouted_transfers(
     from. Treating them as belonging to the accounts logged in today keeps
     their messages from being sent again after the upgrade; it is wrong only
     if the user has since logged different Telegram accounts into the slots.
+
+    Single-user instances only: such rows have no owner, and a hosted user
+    must never inherit them.
     """
     await db.execute(
         """UPDATE transfers SET source_account_id = ?, dest_account_id = ?
-           WHERE source_account_id IS NULL
+           WHERE source_account_id IS NULL AND owner_user_id IS NULL
              AND COALESCE(json_extract(config_json, '$.source_account'), 'account_a') = ?""",
         (source_account_id, dest_account_id, source_slot),
     )
@@ -302,22 +325,55 @@ async def get_done_msg_ids_for_route(
     dest_account_id: int,
     target_type: str,
     dest_chat_id: int | None,
+    owner_user_id: int | None = None,
 ) -> set[int]:
-    """Message ids already transferred along exactly this route, by any job.
+    """Message ids already transferred along exactly this route, by any job of this owner.
 
     A route is: this Telegram account's chat, to that Telegram account's
     Saved Messages or specific chat. The same chat sent elsewhere, or a chat
     with the same id read from another account, is a different route.
+    Records of another hosted user, or of a single-user instance (no owner),
+    never count for a hosted user, and the other way round.
     """
     cursor = await db.execute(
         """SELECT m.source_msg_id FROM messages m
            JOIN transfers t ON m.transfer_id = t.id
            WHERE t.source_account_id = ? AND t.source_chat_id = ? AND t.dest_account_id = ?
-             AND t.target_type = ? AND t.dest_chat_id IS ? AND m.status = 'done'""",
-        (source_account_id, source_chat_id, dest_account_id, target_type, dest_chat_id),
+             AND t.target_type = ? AND t.dest_chat_id IS ? AND t.owner_user_id IS ?
+             AND m.status = 'done'""",
+        (source_account_id, source_chat_id, dest_account_id, target_type, dest_chat_id, owner_user_id),
     )
     rows = await cursor.fetchall()
     return {row[0] for row in rows}
+
+
+async def delete_transfers_of_owner(db: aiosqlite.Connection, owner_user_id: int) -> None:
+    """Remove every job record, with its message ids, of one hosted user."""
+    await db.execute(
+        "DELETE FROM messages WHERE transfer_id IN (SELECT id FROM transfers WHERE owner_user_id = ?)",
+        (owner_user_id,),
+    )
+    await db.execute("DELETE FROM transfers WHERE owner_user_id = ?", (owner_user_id,))
+    await db.commit()
+
+
+_ORPHANED_TRANSFERS = """owner_user_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = transfers.owner_user_id)"""
+
+
+async def delete_orphaned_transfers(db: aiosqlite.Connection) -> int:
+    """Remove the job records of hosted users who have no session left; returns how many jobs.
+
+    A hosted user's records live as long as one of their sessions does.
+    Rows without an owner belong to a single-user instance and are kept.
+    """
+    # The condition is a module constant, not caller input.
+    await db.execute(
+        f"DELETE FROM messages WHERE transfer_id IN (SELECT id FROM transfers WHERE {_ORPHANED_TRANSFERS})"  # nosec B608
+    )
+    cursor = await db.execute(f"DELETE FROM transfers WHERE {_ORPHANED_TRANSFERS}")  # nosec B608
+    await db.commit()
+    return cursor.rowcount
 
 
 async def get_transfer_history(db: aiosqlite.Connection, limit: int = 50, offset: int = 0) -> list[dict]:

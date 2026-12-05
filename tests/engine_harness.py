@@ -156,9 +156,13 @@ async def run_transfer(
     messages: list[Message],
     accounts: FakeAccounts | None = None,
     engine: TransferEngine | None = None,
+    owner_user_id: int | None = None,
     **config,
 ) -> TransferRun:
-    """Run one job to its end and return the engine, the fakes and every event it broadcast."""
+    """Run one job to its end and return the engine, the fakes and every event it broadcast.
+
+    *owner_user_id* is the hosted user the job belongs to (``None``: single-user mode).
+    """
     accounts = accounts or FakeAccounts(messages)
     engine = engine or start_engine(accounts)
     events: list[dict] = []
@@ -171,6 +175,6 @@ async def run_transfer(
     engine._broadcast_sync = record
     config.setdefault("source_chat_id", SOURCE_CHAT_ID)
     config.setdefault("mode", "forward")
-    await engine.start(TransferJobCreate(**config))
+    await engine.start(TransferJobCreate(**config), owner_user_id=owner_user_id)
     await engine._task
     return TransferRun(engine=engine, accounts=accounts, events=events)

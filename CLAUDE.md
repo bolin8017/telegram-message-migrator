@@ -129,6 +129,7 @@ telegram-message-migrator/
 - Respect Telegram flood limits — conservative rate limiting with jitter and exponential backoff
 - Two concurrent Telethon sessions (Account A + Account B) managed independently via SessionManager
 - Message traversal: read history newest to oldest with `iter_messages` and keep ids, not `Message` objects (`TransferEngine._collect_plan`); copy mode re-reads objects in id ranges (`min_id` / `max_id`). Do not use `reverse=True` or fetch-by-id in the transfer loop: an earlier version recorded hangs and throttling with them, and nobody has measured since
+- Job records (`transfers`, `messages`) hold ids and job settings, never message content. A hosted user's rows carry `owner_user_id` (single-user rows: NULL) and every read of them is scoped to that owner; they are deleted by "delete my data" and when the user's last session row is gone (`delete_orphaned_transfers`). Stop a job with `await engine.stop()` before deleting its rows: a job that is merely cancelled still records the message it has in hand
 - Media in Copy mode: download to temp files, not memory; files over 2 GB (Telegram's non-Premium upload limit, `TransferEngine._UPLOAD_LIMIT`) are skipped
 
 ## Rate Limiting Strategy

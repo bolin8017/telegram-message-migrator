@@ -173,3 +173,21 @@ describe('TransferProgress at the daily cap', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });
+
+describe('TransferProgress when an earlier job already transferred messages', () => {
+  it('says so while the rest is being sent', () => {
+    renderProgress({ ...RUNNING, skipped_count: 150, already_transferred_count: 150 });
+
+    expect(screen.getByText(/150 messages were already transferred by an earlier job and are not sent again/)).toBeInTheDocument();
+  });
+
+  it('does not report a job with nothing left to send as a plain success with zero messages', () => {
+    const source = renderProgress({ ...RUNNING, transferred_count: 0, skipped_count: 200, already_transferred_count: 200 });
+
+    emit(source, 'job_completed', { total: 200, transferred: 0, failed: 0, skipped: 200, remaining: 0, already_transferred: 200 });
+
+    expect(screen.getByText('Nothing left to send')).toBeInTheDocument();
+    expect(screen.getByText(/All 200 messages in this range were already transferred by an earlier job/)).toBeInTheDocument();
+    expect(screen.queryByText('Transfer completed!')).not.toBeInTheDocument();
+  });
+});

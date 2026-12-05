@@ -17,7 +17,7 @@ client
                 ├─> :80, :443  Caddy 2.x (tls internal, trusts CF edge IPs,
                 │              passes the resolved client IP to the app)
                 └─> :8000     FastAPI (uvicorn, single worker)
-                                ├─ SQLite at /data/data.db (encrypted creds/sessions in multi-user mode)
+                                ├─ SQLite at /data/data.db (multi-user mode: encrypted creds/sessions, job records)
                                 └─ Telethon .session files at /data/sessions/
 ```
 

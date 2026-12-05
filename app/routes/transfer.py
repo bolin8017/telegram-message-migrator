@@ -77,9 +77,11 @@ async def create_job(request: Request, config: TransferJobCreate):
         raise HTTPException(400, f"Target account ({target_account}) not logged in")
 
     engine = await _get_engine(request)
+    # A hosted job is recorded under its user; a single-user instance has no owner.
+    owner = None if get_settings().single_user_mode else (await get_user_context(request)).user_id
 
     try:
-        job_id = await engine.start(config)
+        job_id = await engine.start(config, owner_user_id=owner)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
 

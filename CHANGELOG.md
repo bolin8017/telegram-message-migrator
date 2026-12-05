@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `OPERATIONS.md` restore steps no longer leave the database read-only for the app: restored files were chowned to `100:101` while the container runs as `999:999`, so the first write failed with "attempt to write a readonly database". The steps now set the owner by name inside the app image and end with a check that the database is intact and writable.
 - `scripts/backup.sh` no longer aborts under cron, where `USER` is unset: scheduled runs now finish and write `sessions.tar.gz`, `MANIFEST.sha256` and prune old backups. `OPERATIONS.md` documents the actual cron file (`/etc/cron.d/tgmigrate-backup`) and how to verify older backups that have no MANIFEST.
 - Rolling back now works: `docker-compose.yml` takes the image tag from `APP_TAG` (default `latest`), and `OPERATIONS.md` pins a `sha-<commit>` tag in `.env` instead of retagging `:latest` locally, which `pull_policy: always` silently undid on the next `up -d`.
 

@@ -32,22 +32,42 @@ router = APIRouter(prefix="/api/setup", tags=["setup"])
 
 @router.get("/mode")
 async def get_setup_mode():
-    """Return whether the server is in single-user or multi-user mode."""
+    """What a visitor has to bring: whether anyone logs in here at all, and whose API credentials are used."""
     s = get_settings()
-    return {"single_user_mode": s.single_user_mode}
+    return {
+        "single_user_mode": s.single_user_mode,
+        "site_credentials": not s.single_user_mode and s.offer_site_credentials,
+    }
 
 
 @router.post("/credentials")
 @limiter.limit("5/hour")
 async def setup_credentials(request: Request, body: SetupCredentialsRequest):
-    """Accept user-provided Telegram API credentials (multi-user only).
+    """Accept user-provided Telegram API credentials (multi-user only)."""
+    if get_settings().single_user_mode:
+        raise HTTPException(status_code=404, detail="Not available in single-user mode")
+    return await _start_session(
+        request, body.api_id, body.api_hash, stored={"api_id": body.api_id, "api_hash": body.api_hash}
+    )
 
-    Creates a session cookie, encrypts credentials, stores them in the DB,
-    and registers a minimal UserContext in the in-memory registry.
+
+@router.post("/site-credentials")
+@limiter.limit("5/hour")
+async def use_site_credentials(request: Request):
+    """Go on with the API credentials of this site, where its operator offers them."""
+    s = get_settings()
+    if s.single_user_mode or not s.offer_site_credentials:
+        raise HTTPException(status_code=404, detail="This site does not offer its own API credentials")
+    # The row only says whose credentials to use; the operator's hash stays in the settings.
+    return await _start_session(request, s.telegram_api_id, s.telegram_api_hash, stored={"site": True})
+
+
+async def _start_session(request: Request, api_id: int, api_hash: str, stored: dict) -> JSONResponse:
+    """Create a session cookie and its row, and register a minimal UserContext.
+
+    *stored* is what the row keeps (encrypted) to find the credentials again.
     """
     s = get_settings()
-    if s.single_user_mode:
-        raise HTTPException(status_code=404, detail="Not available in single-user mode")
 
     # Create session token
     token = create_session_cookie()
@@ -61,7 +81,7 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
 
     key = derive_key(s.server_secret, temp_user_id)
     creds_blob = encrypt(
-        json.dumps({"api_id": body.api_id, "api_hash": body.api_hash}).encode(),
+        json.dumps(stored).encode(),
         key,
     )
 
@@ -71,15 +91,15 @@ async def setup_credentials(request: Request, body: SetupCredentialsRequest):
 
     # Take a registry slot first (unloading an idle session if needed), so a
     # refused request leaves nothing behind in the database.
-    sm = SessionManager(api_id=body.api_id, api_hash=body.api_hash)
+    sm = SessionManager(api_id=api_id, api_hash=api_hash)
     ctx = UserContext(
         user_id=temp_user_id,
         key_id=temp_user_id,
         session_token=token,
         session_manager=sm,
         rate_limiter=RateLimiter(),
-        api_id=body.api_id,
-        api_hash=body.api_hash,
+        api_id=api_id,
+        api_hash=api_hash,
         user_agent_hash=ua_hash,
         ip_prefix=ip_pfx,
     )

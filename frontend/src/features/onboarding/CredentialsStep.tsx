@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { setupCredentials } from '../../api/setup';
+import { acceptSiteCredentials, setupCredentials } from '../../api/setup';
 import { useAuthStore } from '../../stores/authStore';
 import { ApiError } from '../../api/client';
 
 interface CredentialsStepProps {
+  /** The site offers its own credentials to visitors. */
+  siteCredentials: boolean;
   onNext: () => void;
 }
 
-export default function CredentialsStep({ onNext }: CredentialsStepProps) {
+export default function CredentialsStep({ siteCredentials, onNext }: CredentialsStepProps) {
   const { t } = useTranslation();
   const [apiId, setApiId] = useState('');
   const [apiHash, setApiHash] = useState('');
@@ -32,9 +34,14 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
       return;
     }
 
+    await startSession(() => setupCredentials(parsedId, apiHash.trim()));
+  }
+
+  async function startSession(request: () => Promise<unknown>) {
+    setError(null);
     setLoading(true);
     try {
-      await setupCredentials(parsedId, apiHash.trim());
+      await request();
       setCredentialsReady(true);
       onNext();
     } catch (err) {
@@ -54,6 +61,21 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
         <h2 className="text-2xl font-bold">{t('credentials.title')}</h2>
         <p className="mt-1 text-base-content/70">{t('credentials.subtitle')}</p>
       </div>
+
+      {siteCredentials && (
+        <div className="rounded-box border border-base-300 p-4 space-y-3">
+          <p>{t('credentials.siteText')}</p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={loading}
+            onClick={() => void startSession(acceptSiteCredentials)}
+          >
+            {t('credentials.useSite')}
+          </button>
+          <p className="pt-2 text-sm text-base-content/70">{t('credentials.orOwn')}</p>
+        </div>
+      )}
 
       <div className="rounded-box bg-base-200 p-4 space-y-3 text-sm">
         <h3 className="font-semibold text-base">{t('credentials.howTitle')}</h3>

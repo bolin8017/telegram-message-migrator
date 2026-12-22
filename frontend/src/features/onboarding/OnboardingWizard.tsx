@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { getAuthStatus } from '../../api/auth';
+import { getSetupMode, type SetupMode } from '../../api/setup';
 import { useAuthStore } from '../../stores/authStore';
 import { useUiStore } from '../../stores/uiStore';
 import StepIndicator from '../../components/StepIndicator';
@@ -13,19 +14,13 @@ import CompleteStep from './CompleteStep';
 const multiUserSteps = ['steps.welcome', 'steps.credentials', 'steps.loginA', 'steps.loginB', 'steps.complete'] as const;
 const singleUserSteps = ['steps.welcome', 'steps.loginA', 'steps.loginB', 'steps.complete'] as const;
 
-/** Detect single-user mode via GET /api/setup/mode. Falls back to multi-user (false) on error. */
-async function detectSingleUserMode(): Promise<boolean> {
+/** How this server is set up. On an error, what a hosted site needs is assumed. */
+async function readSetupMode(): Promise<SetupMode> {
   try {
-    const resp = await fetch('/api/setup/mode');
-    if (!resp.ok) {
-      console.error(`/api/setup/mode returned HTTP ${resp.status}`);
-      return false;
-    }
-    const data = await resp.json();
-    return data.single_user_mode === true;
+    return await getSetupMode();
   } catch (err) {
     console.error('Failed to detect setup mode:', err);
-    return false;
+    return { single_user_mode: false, site_credentials: false };
   }
 }
 
@@ -35,13 +30,14 @@ export default function OnboardingWizard() {
   const setStep = useUiStore((s) => s.setOnboardingStep);
   const setAccount = useAuthStore((s) => s.setAccount);
   const navigate = useNavigate();
-  const [singleUser, setSingleUser] = useState<boolean | null>(null);
+  const [mode, setMode] = useState<SetupMode | null>(null);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
     async function init() {
-      const isSingle = await detectSingleUserMode();
-      setSingleUser(isSingle);
+      const setup = await readSetupMode();
+      const isSingle = setup.single_user_mode;
+      setMode(setup);
 
       // Check which accounts are already logged in
       try {
@@ -78,10 +74,11 @@ export default function OnboardingWizard() {
     init();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!ready || singleUser === null) {
+  if (!ready || mode === null) {
     return <div className="flex justify-center p-8"><span className="loading loading-spinner loading-lg" /></div>;
   }
 
+  const singleUser = mode.single_user_mode;
   const stepNames = (singleUser ? singleUserSteps : multiUserSteps).map((key) => t(key));
 
   if (singleUser) {
@@ -102,8 +99,8 @@ export default function OnboardingWizard() {
     <div className="card bg-base-100 shadow-xl">
       <div className="card-body">
         <StepIndicator steps={stepNames} current={step} />
-        {step === 0 && <WelcomeStep needsCredentials onNext={() => setStep(1)} />}
-        {step === 1 && <CredentialsStep onNext={() => setStep(2)} />}
+        {step === 0 && <WelcomeStep needsCredentials={!mode.site_credentials} onNext={() => setStep(1)} />}
+        {step === 1 && <CredentialsStep siteCredentials={mode.site_credentials} onNext={() => setStep(2)} />}
         {step === 2 && (
           <LoginStep account="account_a" onNext={() => setStep(3)} onChangeCredentials={() => setStep(1)} />
         )}

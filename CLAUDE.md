@@ -129,6 +129,7 @@ telegram-message-migrator/
 ## Key Constraints
 
 - Telegram API credentials (`api_id`, `api_hash`) come from `.env` — never commit
+- Hosted users bring their own API credentials. `OFFER_SITE_CREDENTIALS` (off by default) lets them use the operator's; such a session's row stores `{"site": true}`, never the operator's hash. The operator decides about turning it on
 - Telethon `.session` files store auth state — must be in `.gitignore`
 - Respect Telegram flood limits — conservative rate limiting with jitter and exponential backoff
 - A QR login (`SessionManager.start_qr_login`) waits for the scan in a background task, because Telethon must be listening while the code is scanned; the page polls `/api/auth/qr/{account}/check`, and that request (or `/api/auth/status`) stores the finished login

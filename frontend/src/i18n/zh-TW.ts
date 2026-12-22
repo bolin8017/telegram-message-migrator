@@ -136,6 +136,9 @@ const zhTW: SameShape<typeof en> = {
   credentials: {
     title: 'API 憑證',
     subtitle: '要連上你的帳號，需要一組 Telegram 的 API ID 和 API Hash。',
+    siteText: '可以直接使用這個網站的憑證，不用另外申請。',
+    useSite: '使用網站憑證',
+    orOwn: '也可以照下面的步驟使用自己的憑證，這樣就不會和其他訪客共用 Telegram 的限制。',
     whyTitle: '為什麼需要這個？',
     why: '任何程式要和 Telegram 溝通，都得用一組金鑰表明身分。用你自己的金鑰，這個網站就只會以你的名義、在你的額度內運作。光有這組金鑰無法進入你的帳號，而且會加密儲存。',
     howTitle: '怎麼取得憑證',

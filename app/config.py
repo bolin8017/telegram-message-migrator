@@ -7,10 +7,11 @@ class Settings(BaseSettings):
     # Operating mode
     single_user_mode: bool = False
 
-    # Telegram API credentials: required in single-user mode. Not used in
-    # multi-user mode, where each user submits their own.
+    # Telegram API credentials: required in single-user mode. In multi-user mode
+    # each user submits their own, unless the site offers these to them.
     telegram_api_id: int | None = None
     telegram_api_hash: str | None = None
+    offer_site_credentials: bool = False
 
     # Security
     server_secret: str | None = None
@@ -120,6 +121,8 @@ def validate_settings_for_mode(s: Settings) -> None:
                 "SERVER_SECRET is required (>= 32 chars). "
                 'Generate: python -c "import secrets; print(secrets.token_urlsafe(32))"'
             )
+        if s.offer_site_credentials and (not s.telegram_api_id or not s.telegram_api_hash):
+            errors.append("OFFER_SITE_CREDENTIALS requires TELEGRAM_API_ID and TELEGRAM_API_HASH in .env")
     if errors:
         for e in errors:
             print(f"[CONFIG ERROR] {e}", file=sys.stderr)

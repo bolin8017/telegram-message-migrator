@@ -5,19 +5,40 @@
 [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![GHCR](https://ghcr-badge.egpl.dev/bolin8017/telegram-message-migrator/latest_tag?label=image&trim=major)](https://github.com/bolin8017/telegram-message-migrator/pkgs/container/telegram-message-migrator)
 
-A self-hosted tool for migrating messages between two Telegram accounts. Log into both accounts, browse chats, and bulk-transfer messages with real-time progress tracking.
+English | [繁體中文](README.zh-TW.md)
 
-> **Hosted instance:** A public instance runs at <https://tgmigrate.com>. There is no registration — log in directly with your Telegram account. Self-host if you prefer running your own copy.
+Move your Telegram groups, channels and private chats from one account to another, with photos, files and albums. Log in to both accounts, select the chats, and let it work through them.
+
+Use it at <https://tgmigrate.com>, or [run your own copy](#quick-start) with Docker.
+
+![Selecting several chats to transfer](docs/images/select-chats.en.png)
+
+## Do you need it?
+
+- **Your number changes, and the new one has no Telegram account yet:** you do not. Telegram can [change the number of your account](https://telegram.org/faq#q-how-do-i-change-my-phone-number), and everything in it stays.
+- **Both numbers have an account, or you want to keep two accounts:** this is for you. The chats are copied; the old account stays as it is.
+- **You only want a copy to keep:** Telegram Desktop can [export chats to files](https://telegram.org/blog/export-and-more).
 
 ## Features
 
-- **Forward / Copy modes** — forward messages (fast, keeps metadata) or copy as new messages (no "Forwarded from" label)
-- **Real-time progress** — SSE-powered live progress bar with pause/resume
-- **Live monitoring** — watch new messages arrive and auto-forward in real time
-- **Multi-user support** — optional multi-user mode for shared deployments with per-user encryption
-- **Self-hosted** — runs entirely on your own server; no third-party services, no message storage
+- **Many chats at once.** Select any number of chats, or all of them. They run one after another, and a chat that fails does not stop the rest. If an account itself stops working, the remaining chats are kept for later.
+- **Creates the destination.** By default each chat arrives in a new private group or channel of the same name. Saved Messages or an existing chat work too.
+- **Forward or copy.** Forwarded messages say who wrote them; copied ones carry no "Forwarded from" label and keep replies. Copies can begin with the author and the original date. Albums stay albums in both.
+- **Continues where it stopped.** Run a transfer again later and only new messages are sent. After a restart, Continue picks up the list.
+- **History.** See what was transferred, which messages were not and why, and export the list.
+- **Live forwarding.** Forward new messages of a chat as they arrive.
+- **Login by QR code** or by phone number, with two-step verification.
+- **English and Traditional Chinese.**
 
-## Quick Start (Self-Hosted)
+What it cannot bring along: the members of a group, the original dates (a message carries the date on which it was moved; Copy can write the original one into the text), secret chats, contacts and settings.
+
+### Why it is slow
+
+Telegram restricts accounts that send too much at once. The tool pauses between messages and sends at most 1,500 per day: 1,000 messages take about 75 minutes, 10,000 about 6 days. It carries on by itself, waits when Telegram asks it to, and pauses the transfer when that happens repeatedly. Whether an account gets restricted is up to Telegram all the same, and nobody can rule it out.
+
+## Quick Start
+
+You need Docker and free API credentials from <https://my.telegram.org>.
 
 ```bash
 git clone https://github.com/bolin8017/telegram-message-migrator.git

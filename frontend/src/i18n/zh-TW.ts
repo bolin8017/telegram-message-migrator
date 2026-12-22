@@ -35,7 +35,8 @@ const zhTW: SameShape<typeof en> = {
   },
   landing: {
     pageTitle: '把 Telegram 聊天室搬到另一個帳號',
-    title: '把 Telegram 聊天室搬到另一個帳號',
+    // The line may break at the zero-width space (\u200B), not inside a word.
+    title: '把 Telegram 聊天室\u200B搬到另一個帳號',
     lead: '選好想留下的群組、頻道和私訊，就會照原本的順序搬到另一個帳號，照片、檔案和相簿都一起帶走。',
     start: '開始搬家',
     source: '原始碼',

@@ -75,7 +75,7 @@ export default function LandingPage() {
       <main>
         <section className="mx-auto grid max-w-6xl gap-10 px-6 py-10 lg:grid-cols-[5fr_6fr] lg:items-center lg:py-20">
           <div>
-            <h1 className="text-4xl font-bold leading-tight text-balance sm:text-5xl">{t('landing.title')}</h1>
+            <h1 className="text-4xl font-bold leading-tight text-balance break-keep sm:text-5xl">{t('landing.title')}</h1>
             <p className="mt-5 max-w-prose text-lg text-base-content/80">{t('landing.lead')}</p>
             <div className="mt-8 flex flex-wrap gap-3">
               <Link to="/onboarding" className="btn btn-primary btn-lg">

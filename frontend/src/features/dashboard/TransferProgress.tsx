@@ -53,7 +53,14 @@ function formatTime(totalSeconds: number): string {
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 }
 
-export default function TransferProgress() {
+interface TransferProgressProps {
+  /** The user is done with a finished job's result. */
+  onDismiss?: () => void;
+  /** Title of the chat when it is one of several. The queue around this then shows the results. */
+  queuedTitle?: string;
+}
+
+export default function TransferProgress({ onDismiss, queuedTitle }: TransferProgressProps) {
   const { t, i18n } = useTranslation();
   const jobId = useTransferStore((s) => s.jobId);
   const status = useTransferStore((s) => s.status);
@@ -85,6 +92,7 @@ export default function TransferProgress() {
   const updateProgress = useTransferStore((s) => s.updateProgress);
   const setStatus = useTransferStore((s) => s.setStatus);
   const reset = useTransferStore((s) => s.reset);
+  const inQueue = queuedTitle !== undefined;
 
   // ── Refs for optimized DOM writes ────────────────────
   const percentRef = useRef<HTMLProgressElement>(null);
@@ -292,12 +300,19 @@ export default function TransferProgress() {
   }, [updateProgress]);
 
   return (
-    <div className="card bg-base-100 shadow-xs">
+    <div className="card bg-base-100 border border-base-300">
       <div className="card-body">
-        <h2 className="card-title text-lg">{t('progress.title')}</h2>
+        <h2 className="card-title text-lg">{inQueue ? queuedTitle : t('progress.title')}</h2>
+
+        {inQueue && isTerminal && (
+          <div className="flex items-center gap-2 text-sm text-base-content/80">
+            <span className="loading loading-spinner loading-sm" />
+            {t('queue.nextChat')}
+          </div>
+        )}
 
         {/* ── Terminal states ────────────────────────── */}
-        {status === 'completed' && (
+        {!inQueue && status === 'completed' && (
           <div className="alert alert-success">
             {nothingLeftToSend ? (
               <div>
@@ -323,7 +338,7 @@ export default function TransferProgress() {
           </div>
         )}
 
-        {status === 'completed' && remainingCount > 0 && (
+        {!inQueue && status === 'completed' && remainingCount > 0 && (
           <div className="alert alert-warning" role="alert">
             <div>
               <p className="font-medium">
@@ -338,7 +353,7 @@ export default function TransferProgress() {
           </div>
         )}
 
-        {status === 'failed' && (
+        {!inQueue && status === 'failed' && (
           <div className="alert alert-error">
             <div>
               <p className="font-medium">{t('progress.failed')}</p>
@@ -355,7 +370,7 @@ export default function TransferProgress() {
           </div>
         )}
 
-        {status === 'cancelled' && (
+        {!inQueue && status === 'cancelled' && (
           <div className="alert alert-warning">
             <div>
               <p className="font-medium">{t('progress.cancelled')}</p>
@@ -366,9 +381,9 @@ export default function TransferProgress() {
           </div>
         )}
 
-        {isTerminal && <IssueList issues={issues} count={issueCount} />}
+        {!inQueue && isTerminal && <IssueList issues={issues} count={issueCount} />}
 
-        {isTerminal && (
+        {!inQueue && isTerminal && (
           <div className="card-actions justify-end mt-2">
             <button
               type="button"
@@ -376,6 +391,7 @@ export default function TransferProgress() {
               onClick={() => {
                 markJobDismissed(jobId);
                 reset();
+                onDismiss?.();
               }}
             >
               {t('progress.newTransfer')}
@@ -510,7 +526,7 @@ export default function TransferProgress() {
                 onClick={() => setShowCancelModal(true)}
                 disabled={cancelMutation.isPending}
               >
-                {t('progress.cancel')}
+                {t(inQueue ? 'queue.skip' : 'progress.cancel')}
               </button>
             </div>
           </>
@@ -524,9 +540,9 @@ export default function TransferProgress() {
         onClose={() => setShowCancelModal(false)}
       >
         <div className="modal-box">
-          <h3 className="font-bold text-lg">{t('progress.cancelTitle')}</h3>
+          <h3 className="font-bold text-lg">{t(inQueue ? 'queue.skipTitle' : 'progress.cancelTitle')}</h3>
           <p className="py-4">
-            {t('progress.cancelText', { count: transferredCount })}
+            {t(inQueue ? 'queue.skipText' : 'progress.cancelText', { count: transferredCount })}
           </p>
           <div className="modal-action">
             <button
@@ -546,7 +562,7 @@ export default function TransferProgress() {
               {cancelMutation.isPending && (
                 <span className="loading loading-spinner loading-sm" />
               )}
-              {t('progress.cancel')}
+              {t(inQueue ? 'queue.skip' : 'progress.cancel')}
             </button>
           </div>
         </div>

@@ -8,6 +8,7 @@ import { useTransferStore } from '../../src/stores/transferStore';
 import * as transferApi from '../../src/api/transfer';
 
 vi.mock('../../src/api/transfer');
+vi.mock('../../src/api/chats');
 
 const getTransferStatus = vi.mocked(transferApi.getTransferStatus);
 
@@ -184,5 +185,69 @@ describe('DashboardPage after a server restart', () => {
 
     expect(await screen.findByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
     expect(screen.queryByText(/interrupted by a server restart/)).not.toBeInTheDocument();
+  });
+});
+
+describe('DashboardPage with several chats', () => {
+  const CHAT = {
+    job_id: 'job-1',
+    chat_id: 1,
+    title: 'Family',
+    status: 'completed',
+    total_messages: 40,
+    transferred_count: 40,
+    failed_count: 0,
+    skipped_count: 0,
+    already_transferred_count: 0,
+    remaining_count: 0,
+    error: null,
+  } as const;
+  const LEFT = { ...CHAT, job_id: 'job-2', title: 'Club', status: 'interrupted', transferred_count: 0 } as const;
+  const QUEUE = { batch_id: 'batch-1', is_running: false, current_job_id: null, stopped_reason: null, chats: [CHAT] };
+
+  it('shows the batch again after a page reload', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: 'job-1', status: 'completed', progress: PROGRESS });
+    vi.mocked(transferApi.getQueue).mockResolvedValue(QUEUE);
+
+    renderDashboard();
+
+    expect(await screen.findByText(/1 of 1 chats done/)).toBeInTheDocument();
+    expect(screen.queryByText('Transfer completed!')).not.toBeInTheDocument();
+  });
+
+  it('offers what was left for later once the result is dismissed, and does not show the result again', async () => {
+    getTransferStatus
+      .mockResolvedValueOnce({ job_id: 'job-1', status: 'completed', progress: PROGRESS, interrupted: null })
+      .mockResolvedValue({
+        job_id: 'job-1',
+        status: 'completed',
+        progress: PROGRESS,
+        interrupted: {
+          job_id: 'job-2',
+          source_chat_id: 2,
+          mode: 'forward',
+          transferred_count: 0,
+          total_messages: 0,
+          interrupted_at: '2026-12-05T04:00:00+00:00',
+          chats_left: 1,
+        },
+      });
+    vi.mocked(transferApi.getQueue).mockResolvedValue({ ...QUEUE, chats: [CHAT, LEFT] });
+    renderDashboard();
+
+    await userEvent.click(await screen.findByRole('button', { name: 'New Transfer' }));
+
+    expect(await screen.findByText(/1 chat is not finished/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Transfer' })).toBeInTheDocument();
+  });
+
+  it('shows a job of its own that ran after the batch', async () => {
+    getTransferStatus.mockResolvedValue({ job_id: 'later-job', status: 'running', progress: PROGRESS });
+    vi.mocked(transferApi.getQueue).mockResolvedValue(QUEUE);
+
+    renderDashboard();
+
+    expect(await screen.findByText('Transfer Progress')).toBeInTheDocument();
+    expect(useTransferStore.getState().batchId).toBeNull();
   });
 });

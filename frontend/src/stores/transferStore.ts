@@ -39,6 +39,8 @@ export interface TransferIssue {
 export const MAX_ISSUES = 100;
 
 interface TransferState {
+  /** Set while several chats are transferred one after another; jobId is then the one in hand. */
+  batchId: string | null;
   jobId: string | null;
   status: TransferStatus | 'idle';
   config: Partial<TransferJobCreate>;
@@ -69,6 +71,10 @@ interface TransferState {
   issues: TransferIssue[];
   issueCount: number;
   // Actions
+  /** Show a job that just started, from zero. */
+  showJob: (jobId: string) => void;
+  /** Show a batch that just started, or that the server still runs. */
+  showBatch: (batchId: string) => void;
   setJobId: (id: string | null) => void;
   setStatus: (status: TransferStatus | 'idle') => void;
   setConfig: (config: Partial<TransferJobCreate>) => void;
@@ -79,6 +85,7 @@ interface TransferState {
 }
 
 const initialState = {
+  batchId: null as string | null,
   jobId: null as string | null,
   status: 'idle' as TransferStatus | 'idle',
   config: {} as Partial<TransferJobCreate>,
@@ -105,6 +112,8 @@ const initialState = {
 
 export const useTransferStore = create<TransferState>()((set) => ({
   ...initialState,
+  showJob: (jobId) => set((state) => ({ ...initialState, batchId: state.batchId, jobId, status: 'running' })),
+  showBatch: (batchId) => set({ ...initialState, batchId }),
   setJobId: (id) => set({ jobId: id }),
   setStatus: (status) => set({ status }),
   setConfig: (config) => set({ config }),

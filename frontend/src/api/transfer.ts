@@ -2,7 +2,9 @@ import { apiFetch } from './client';
 import type { TransferPace } from '../utils/duration';
 import type {
   AccountKey,
+  TransferBatchCreate,
   TransferJobCreate,
+  TransferQueue,
   TransferStatusResponse,
 } from '../types/api';
 
@@ -11,6 +13,28 @@ export async function createJob(config: TransferJobCreate) {
     method: 'POST',
     body: JSON.stringify(config),
   });
+}
+
+/** Transfer several chats one after another. */
+export async function createBatch(batch: TransferBatchCreate) {
+  return apiFetch<{ batch_id: string }>('/api/transfer/batches', {
+    method: 'POST',
+    body: JSON.stringify(batch),
+  });
+}
+
+export async function getQueue() {
+  return apiFetch<TransferQueue>('/api/transfer/queue');
+}
+
+/** Stop the chat in hand and leave out the ones after it. */
+export async function cancelQueue() {
+  return apiFetch<{ status: string }>('/api/transfer/queue/cancel', { method: 'POST' });
+}
+
+/** Take a chat that is still waiting out of the queue. */
+export async function removeFromQueue(jobId: string) {
+  return apiFetch<{ status: string }>(`/api/transfer/queue/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
 }
 
 export async function pauseJob() {
@@ -25,9 +49,12 @@ export async function cancelJob() {
   return apiFetch<{ status: string }>('/api/transfer/jobs/cancel', { method: 'POST' });
 }
 
-/** Start a new job with the settings of one a server restart cut short. */
+/** What a request started: one job, or a batch of them. */
+export type Started = { job_id: string; batch_id?: undefined } | { batch_id: string; job_id?: undefined };
+
+/** Start a job (or batch) that a server restart cut short again, with its settings. */
 export async function continueInterruptedJob(jobId: string) {
-  return apiFetch<{ job_id: string }>(`/api/transfer/interrupted/${encodeURIComponent(jobId)}/continue`, {
+  return apiFetch<Started>(`/api/transfer/interrupted/${encodeURIComponent(jobId)}/continue`, {
     method: 'POST',
   });
 }
@@ -54,7 +81,7 @@ export async function estimateCount(
   });
   if (dateFrom) qs.set('date_from', dateFrom);
   if (dateTo) qs.set('date_to', dateTo);
-  return apiFetch<{ count: number; total: number; capped: boolean; pace?: TransferPace }>(
+  return apiFetch<{ count: number; total?: number; capped?: boolean; pace?: TransferPace; error?: string }>(
     `/api/transfer/estimate-count?${qs}`,
   );
 }

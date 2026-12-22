@@ -76,13 +76,14 @@ class RateLimiter:
         if jitter_delay > 0:
             await asyncio.sleep(jitter_delay)
 
-    def check_daily_cap(self) -> bool:
-        """Returns True if daily cap is reached."""
+    def check_daily_cap(self, needed: int = 1) -> bool:
+        """Returns True if the daily cap has no room for *needed* more messages."""
         now = time.time()
         if now - self._day_start >= _DAY:
             self._messages_today = 0
             self._day_start = now
-        return self._messages_today >= get_settings().daily_message_cap
+        cap = get_settings().daily_message_cap
+        return self._messages_today + min(needed, cap) > cap
 
     def increment_daily(self) -> None:
         self._messages_today += 1
@@ -105,6 +106,11 @@ class RateLimiter:
 
     def daily_remaining(self) -> int:
         return max(0, get_settings().daily_message_cap - self._messages_today)
+
+    @property
+    def batches_sent(self) -> int:
+        """How many full batches of messages this job has sent."""
+        return self._batch_counter // get_settings().batch_size
 
     async def batch_cooldown(self) -> bool:
         """Check batch counter, sleep if cooldown needed. Returns True if paused."""

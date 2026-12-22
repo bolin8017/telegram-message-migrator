@@ -3,6 +3,7 @@ import logging
 import time
 import uuid
 from array import array
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
@@ -14,6 +15,7 @@ from .database import (
     adopt_unrouted_transfers,
     create_transfer,
     get_db,
+    get_dest_msg_id_for_route,
     get_done_msg_ids_for_route,
     get_processed_msg_ids,
     get_recent_sends,
@@ -24,28 +26,48 @@ from .database import (
 from .entities import ChatNotFoundError, has_shared_message_ids, resolve_chat
 from .error_strategies import Strategy, classify
 from .event_broadcaster import EventBroadcaster
-from .message_copy import copy_message
+from .message_copy import copy_messages, is_file
 from .models import TransferJobCreate, TransferProgress, TransferStatus
 from .rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
 
-# Return values for _transfer_message
+# How one message ended, as recorded in the database.
 _DONE = "done"
 _SKIPPED = "skipped"
 _FAILED = "failed"
-_CANCELLED = "cancelled"  # the job was cancelled while this message was in hand; nothing is recorded
-_RETRY_AS_COPY = "retry_as_copy"  # the source forbids forwarding; the job has switched to copy mode
+
+# What an attempt to send a unit (one message, or one album) led to.
+_SETTLED = "settled"  # every message of the unit has an outcome
+_CANCELLED = "cancelled"  # the job was cancelled while the unit was in hand; nothing is recorded
+_TRY_AGAIN = "try_again"  # the job switched mode, or must read the messages again
+_SPLIT = "split"  # Telegram refused the album as a whole; send its messages one by one
+
+_GONE = "Message ID invalid or deleted"
 
 # Copy mode reads message objects again in id ranges of this many planned
 # messages, so at most this many are in memory at a time.
 _COPY_WINDOW = 200
 
+_ALBUM_LIMIT = 10  # Telegram's limit of photos, videos or files in one album
+
+
+class _Route(NamedTuple):
+    """Where a job reads from and writes to: what "already transferred" is decided by."""
+
+    source_account_id: int
+    source_chat_id: int
+    dest_account_id: int
+    target_type: str
+    dest_chat_id: int | None
+    owner_user_id: int | None
+
 
 class _Planned(NamedTuple):
     """One message the job will transfer."""
 
+    index: int  # position in the plan
     id: int
     has_file: bool  # carries a file (decides the rate-limit bucket in copy mode)
     file_size: int  # bytes; 0 when there is no file
@@ -54,7 +76,7 @@ class _Planned(NamedTuple):
 class _Plan:
     """The ids of the messages to transfer, oldest first, with what the loop needs per message.
 
-    Held in arrays (about 25 bytes per message) instead of Telethon objects
+    Held in arrays (about 33 bytes per message) instead of Telethon objects
     (kilobytes each): a plan for a million messages fits in tens of megabytes.
     """
 
@@ -62,20 +84,22 @@ class _Plan:
         self.ids = array("q")
         self._sizes = array("q")
         self._dates = array("q")  # unix seconds, 0 if unknown
+        self._albums = array("q")  # Telegram's grouped_id, 0 for a message that is not in an album
         self._has_file = bytearray()
 
-    def add(self, msg_id: int, has_file: bool, file_size: int, date: datetime | None) -> None:
+    def add(self, msg_id: int, has_file: bool, file_size: int, date: datetime | None, album: int | None = None) -> None:
         self.ids.append(msg_id)
+        self._albums.append(album or 0)
         self._has_file.append(1 if has_file else 0)
         self._sizes.append(file_size)
         self._dates.append(int(date.timestamp()) if date else 0)
 
     def reverse(self) -> None:
-        for column in (self.ids, self._sizes, self._dates, self._has_file):
+        for column in (self.ids, self._sizes, self._dates, self._albums, self._has_file):
             column.reverse()
 
     def truncate(self, length: int) -> None:
-        for column in (self.ids, self._sizes, self._dates, self._has_file):
+        for column in (self.ids, self._sizes, self._dates, self._albums, self._has_file):
             del column[length:]
 
     def date_of(self, index: int) -> datetime | None:
@@ -86,7 +110,33 @@ class _Plan:
         return len(self.ids)
 
     def __getitem__(self, index: int) -> _Planned:
-        return _Planned(self.ids[index], bool(self._has_file[index]), self._sizes[index])
+        return _Planned(index, self.ids[index], bool(self._has_file[index]), self._sizes[index])
+
+    def units(self) -> Iterator[list[_Planned]]:
+        """The plan in sending order: single messages, and albums as one unit each."""
+        start = 0
+        while start < len(self):
+            album = self._albums[start]
+            end = start + 1
+            while album and end < len(self) and end - start < _ALBUM_LIMIT and self._albums[end] == album:
+                end += 1
+            yield [self[i] for i in range(start, end)]
+            start = end
+
+
+def _one_or_many(ids: list[int]) -> int | list[int]:
+    return ids[0] if len(ids) == 1 else ids
+
+
+def _new_ids(ids: list[int], sent) -> dict[int, int | None]:
+    """Pair the ids asked for with the messages Telegram created.
+
+    An id that is missing from the result belongs to a message that no longer
+    exists: for a list, Telethon returns None in its place.
+    """
+    if len(ids) == 1 and not isinstance(sent, list):
+        return {ids[0]: getattr(sent, "id", None)}
+    return {msg_id: msg.id for msg_id, msg in zip(ids, sent) if msg is not None}
 
 
 def _keywords(value: str) -> list[str]:
@@ -97,6 +147,12 @@ def _as_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _is_missing_reply_target(exc: Exception) -> bool:
+    if isinstance(exc, tg_errors.MsgIdInvalidError):
+        return True
+    return isinstance(exc, tg_errors.BadRequestError) and "REPLY_MESSAGE_ID_INVALID" in str(exc)
 
 
 class _TransferCancelled(Exception):
@@ -141,7 +197,12 @@ class TransferEngine(EventBroadcaster):
         self._relay_source = None
         self._relay_dest = None
         self._pending_relay_ids: list[int] = []
-        self._source_entity_a = None
+        self._source_entity_a = None  # the source chat as the source account sees it
+        self._source_entity_b = None  # and as the destination account sees it, if it does
+        self._route: _Route | None = None
+        # Copy mode: whether the destination account may send files Telegram
+        # already has instead of having them downloaded and uploaded again.
+        self._copy_by_reference = True
         # Copy mode: message objects of the id range currently being copied.
         self._window: dict[int, object] = {}
         self._window_ids: set[int] = set()
@@ -199,6 +260,10 @@ class TransferEngine(EventBroadcaster):
         self._started = False
         self._window = {}
         self._window_ids = set()
+        self._relay_source = self._relay_dest = None  # depend on the direction of the job
+        self._source_entity_a = self._source_entity_b = None
+        self._route = None
+        self._copy_by_reference = True
         self._pause_event.set()
         self._effective_mode = config.mode.value
 
@@ -275,18 +340,19 @@ class TransferEngine(EventBroadcaster):
                 failed_count=self.progress.failed_count,
             )
         await self._wait_for_resume()
+        self._forget_window()
         if self._cancelled:
             return
         self.status = TransferStatus.running
         await self._broadcast("job_resumed", {})
 
-    async def _wait_for_daily_window(self) -> None:
-        """At the daily cap, wait until the 24-hour window starts over (or the job is cancelled).
+    async def _wait_for_daily_window(self, needed: int) -> None:
+        """Wait until the daily cap has room for *needed* messages (or the job is cancelled).
 
         The wait can last a day, so the job's slot is free for others meanwhile.
         """
         self._give_slot()
-        while not self._cancelled and self.rate_limiter.check_daily_cap():
+        while not self._cancelled and self.rate_limiter.check_daily_cap(needed):
             wait = self.rate_limiter.seconds_until_daily_reset()
             if self.progress.daily_cap_resume_at is None:
                 resume_at = datetime.fromtimestamp(time.time() + wait, UTC).isoformat(timespec="seconds")
@@ -294,6 +360,7 @@ class TransferEngine(EventBroadcaster):
                 await self._broadcast("daily_cap", {"remaining": 0, "resume_at": resume_at})
             await self._sleep(wait)
         self.progress.daily_cap_resume_at = None
+        self._forget_window()
         if not self._cancelled:
             await self._take_slot()
 
@@ -400,29 +467,18 @@ class TransferEngine(EventBroadcaster):
             else:
                 dest_entity = await resolve_chat(dest_client, cfg.target_chat_id)
 
-            source_entity_a = await resolve_chat(source_client, cfg.source_chat_id)
+            self._source_entity_a = await resolve_chat(source_client, cfg.source_chat_id)
+            if has_shared_message_ids(self._source_entity_a):
+                try:
+                    self._source_entity_b = await resolve_chat(dest_client, cfg.source_chat_id)
+                except (ChatNotFoundError, tg_errors.RPCError):
+                    logger.info("The destination account cannot see the source chat")
 
             # Forwarding directly needs the destination account to see the source
-            # chat, and to know its messages by the same ids.
-            source_entity_b = None
-            if self._effective_mode == "forward":
-                if has_shared_message_ids(source_entity_a):
-                    try:
-                        source_entity_b = await resolve_chat(dest_client, cfg.source_chat_id)
-                    except (ChatNotFoundError, tg_errors.RPCError):
-                        logger.info("The destination account cannot see the source chat")
-                if source_entity_b is None:
-                    # The source account can forward to a relay group both accounts are in.
-                    try:
-                        await self._use_relay_group(source_account)
-                        self._effective_mode = "relay_forward"
-                        logger.info("Using relay group for forwarding")
-                    except Exception:
-                        logger.warning("Relay group unavailable, falling back to copy mode", exc_info=True)
-                        self._effective_mode = "copy"
-
-            # Store source_entity_a for reuse in _transfer_message relay_forward branch
-            self._source_entity_a = source_entity_a
+            # chat, and to know its messages by the same ids. Otherwise the source
+            # account can forward to a relay group both accounts are in.
+            if self._effective_mode == "forward" and self._source_entity_b is None:
+                self._effective_mode = "relay_forward" if await self._use_relay_group() else "copy"
 
             self.progress.mode = self._effective_mode
 
@@ -435,16 +491,16 @@ class TransferEngine(EventBroadcaster):
                 if self._owner_user_id is None:
                     await adopt_unrouted_transfers(db, source_account, source_id, dest_id)
                 await set_transfer_route(db, self.job_id, source_id, dest_id)
-                processed = await get_processed_msg_ids(db, self.job_id)
-                processed |= await get_done_msg_ids_for_route(
-                    db,
+                self._route = _Route(
                     source_id,
                     cfg.source_chat_id,
                     dest_id,
                     cfg.target_type.value,
                     cfg.target_chat_id,
-                    owner_user_id=self._owner_user_id,
+                    self._owner_user_id,
                 )
+                processed = await get_processed_msg_ids(db, self.job_id)
+                processed |= await get_done_msg_ids_for_route(db, *self._route)
                 # The daily count is kept in memory; after a restart the records are
                 # what remembers how much of today's allowance is used.
                 sent, first_at = await get_recent_sends(db, self._owner_user_id, datetime.now(UTC) - timedelta(days=1))
@@ -467,9 +523,7 @@ class TransferEngine(EventBroadcaster):
 
             size_limit = (cfg.max_file_size_mb or 0) * 1024 * 1024
 
-            for index in range(len(plan)):
-                item = plan[index]
-
+            for unit in plan.units():
                 # Check cancellation
                 if self._cancelled:
                     break
@@ -480,42 +534,36 @@ class TransferEngine(EventBroadcaster):
 
                 # File size filter (copy mode only — forward doesn't re-upload). Checked
                 # per message, not in the plan: a job can fall back to copy part-way.
-                if self._effective_mode == "copy" and size_limit and item.file_size > size_limit:
-                    self.progress.skipped_count += 1
-                    continue
+                if self._effective_mode == "copy" and size_limit:
+                    small_enough = [item for item in unit if item.file_size <= size_limit]
+                    self.progress.skipped_count += len(unit) - len(small_enough)
+                    unit = small_enough
+                    if not unit:
+                        continue
 
                 # At the daily cap the job waits for the next window by itself. A pause
                 # requested during that wait still holds once the window reopens.
-                if self.rate_limiter.check_daily_cap():
-                    await self._wait_for_daily_window()
+                if self.rate_limiter.check_daily_cap(len(unit)):
+                    await self._wait_for_daily_window(len(unit))
                     await self._wait_while_paused(db)
                     if self._cancelled:
                         break
 
-                # Rate limit (use effective mode, not config mode)
-                op = self._get_op_type(item.has_file)
-                logger.debug("Acquiring rate limit for msg #%d (op=%s)", item.id, op)
-                await asyncio.wait_for(self.rate_limiter.acquire(op), timeout=30.0)
+                # Rate limit (use effective mode, not config mode). An album waits as
+                # long as its messages would one by one.
+                for item in unit:
+                    op = self._get_op_type(item.has_file)
+                    logger.debug("Acquiring rate limit for msg #%d (op=%s)", item.id, op)
+                    await asyncio.wait_for(self.rate_limiter.acquire(op), timeout=30.0)
 
                 if self._cancelled:
                     break
 
-                result = await self._transfer_planned(
-                    db, source_client, dest_client, dest_entity, source_entity_b, plan, index
-                )
-
-                if result == _CANCELLED:
-                    break
-                if result == _DONE:
-                    self.progress.transferred_count += 1
-                    self.rate_limiter.increment_daily()
-                elif result == _SKIPPED:
-                    self.progress.skipped_count += 1
-                else:
-                    self.progress.failed_count += 1
+                if not await self._transfer_unit(db, source_client, dest_client, dest_entity, plan, unit):
+                    break  # cancelled
 
                 # Update progress
-                self.progress.current_message_id = item.id
+                self.progress.current_message_id = unit[-1].id
                 self.progress.elapsed_seconds = time.time() - start_time
                 done = self.progress.transferred_count + self.progress.failed_count + self.progress.skipped_count
                 total = self.progress.total_messages
@@ -535,13 +583,14 @@ class TransferEngine(EventBroadcaster):
                     break
 
                 # Batch cooldown
-                await self.rate_limiter.batch_cooldown()
+                batches_before = self.rate_limiter.batches_sent
+                for _ in unit:
+                    await self.rate_limiter.batch_cooldown()
 
                 # Relay cleanup during batch cooldown
-                if self.rate_limiter._batch_counter % get_settings().batch_size == 0:
-                    if self._pending_relay_ids:
-                        await self._session_manager.cleanup_relay_messages(self._pending_relay_ids)
-                        self._pending_relay_ids.clear()
+                if self.rate_limiter.batches_sent != batches_before and self._pending_relay_ids:
+                    await self._session_manager.cleanup_relay_messages(self._pending_relay_ids)
+                    self._pending_relay_ids.clear()
 
                 # Try to recover rate
                 self.rate_limiter.try_recover_rate()
@@ -574,12 +623,20 @@ class TransferEngine(EventBroadcaster):
                     logger.error("Final db.commit() failed — message records may be lost", exc_info=True)
                 await db.close()
 
-    async def _use_relay_group(self, source_account: str) -> None:
-        """Get the relay group, creating it if needed, for sending from *source_account*."""
-        relay_a, relay_b = await self._session_manager.ensure_relay_group()
+    async def _use_relay_group(self) -> bool:
+        """Get the relay group, creating it if needed. False if there is none to be had."""
+        if self._relay_source is not None:
+            return True
+        try:
+            relay_a, relay_b = await self._session_manager.ensure_relay_group()
+        except Exception:
+            logger.warning("Relay group unavailable", exc_info=True)
+            return False
         # Access hashes differ per account: each side must use its own view.
-        a_sends = source_account == "account_a"
+        a_sends = self.config.source_account == "account_a"
         self._relay_source, self._relay_dest = (relay_a, relay_b) if a_sends else (relay_b, relay_a)
+        logger.info("Using relay group %s", self._session_manager.relay_group_id)
+        return True
 
     async def _wait_out_flood(self, exc: tg_errors.FloodWaitError) -> None:
         """Tell subscribers about a FloodWait and sleep through it (wakes on cancel)."""
@@ -635,7 +692,7 @@ class TransferEngine(EventBroadcaster):
                         continue
                     is_preview = isinstance(msg.media, types.MessageMediaWebPage)
                     file = None if is_preview else msg.file
-                    plan.add(msg.id, file is not None, (file.size or 0) if file else 0, msg.date)
+                    plan.add(msg.id, file is not None, (file.size or 0) if file else 0, msg.date, msg.grouped_id)
                 finished = True
             except tg_errors.FloodWaitError as exc:
                 await self._wait_out_flood(exc)
@@ -684,105 +741,145 @@ class TransferEngine(EventBroadcaster):
         msg_id = plan.ids[index]
         if msg_id not in self._window_ids:
             wanted = plan.ids[index : index + _COPY_WINDOW]
-            self._window_ids = set(wanted)
             while True:
-                self._window = {}
                 try:
-                    # min_id and max_id are exclusive bounds.
-                    async for msg in source_client.iter_messages(
-                        self._source_entity_a, min_id=wanted[0] - 1, max_id=wanted[-1] + 1
-                    ):
-                        if msg.id in self._window_ids:
-                            self._window[msg.id] = msg
+                    found = await self._read_range(source_client, self._source_entity_a, wanted[0], wanted[-1])
                     break
                 except tg_errors.FloodWaitError as exc:
                     await self._wait_out_flood(exc)
-        return self._window.pop(msg_id, None)
+            self._window_ids = set(wanted)
+            self._window = {found_id: msg for found_id, msg in found.items() if found_id in self._window_ids}
+        return self._window.get(msg_id)
 
-    async def _transfer_planned(
-        self, db, source_client, dest_client, dest_entity, source_entity_b, plan: _Plan, index: int
-    ) -> str:
-        """Transfer ``plan[index]`` in the current mode and make the outcome durable."""
-        msg_id = plan.ids[index]
+    def _forget_window(self) -> None:
+        """Read messages again before copying them: a file reference in them expires after a while."""
+        self._window = {}
+        self._window_ids = set()
+
+    @staticmethod
+    async def _read_range(client, chat, first_id: int, last_id: int) -> dict[int, object]:
+        """Messages with ids from *first_id* to *last_id*, both included."""
+        # min_id and max_id are exclusive bounds.
+        return {msg.id: msg async for msg in client.iter_messages(chat, min_id=first_id - 1, max_id=last_id + 1)}
+
+    async def _transfer_unit(
+        self, db, source_client, dest_client, dest_entity, plan: _Plan, unit: list[_Planned]
+    ) -> bool:
+        """Transfer one message, or one album, in the current mode and make the outcome durable.
+
+        Returns False if the job was cancelled before there was an outcome.
+        """
         while True:
-            msg = None
+            msgs = None
             if self._effective_mode == "copy":
-                msg = await self._message_for_copy(source_client, plan, index)
-                if msg is None:
-                    reason = "Message no longer exists"
-                    if self._persist_checkpoints:
-                        await record_message(db, self.job_id, msg_id, "skipped", error=reason)
-                        await db.commit()
-                    await self._broadcast("message_skipped", {"message_id": msg_id, "reason": reason})
-                    return _SKIPPED
+                msgs, present = [], []
+                for item in unit:
+                    msg = await self._message_for_copy(source_client, plan, item.index)
+                    if msg is None:
+                        await self._settle(db, item.id, _SKIPPED, reason="Message no longer exists")
+                    else:
+                        msgs.append(msg)
+                        present.append(item)
+                unit = present
+                if not unit:
+                    return True
 
+            ids = [item.id for item in unit]
             self._in_transfer = True
             try:
-                logger.debug("Transferring msg #%d (mode=%s)", msg_id, self._effective_mode)
-                result = await self._transfer_message(
-                    db, source_client, dest_client, dest_entity, source_entity_b, msg_id, msg, self._effective_mode
-                )
-                # Make the outcome durable before anything else can interrupt:
-                # a message that was sent must never be sent again.
-                if self._persist_checkpoints and db:
-                    await db.commit()
+                logger.debug("Transferring msgs %s (mode=%s)", ids, self._effective_mode)
+                result = await self._send_unit(db, source_client, dest_client, dest_entity, ids, msgs)
             finally:
                 self._in_transfer = False
 
-            if result != _RETRY_AS_COPY:
-                return result
+            if result == _SPLIT:
+                for item in unit:
+                    if not await self._transfer_unit(db, source_client, dest_client, dest_entity, plan, [item]):
+                        return False
+                return True
+            if result != _TRY_AGAIN:
+                return result == _SETTLED
 
-    async def _transfer_message(
-        self,
-        db,
-        source_client,
-        dest_client,
-        dest_entity,
-        source_entity_b,
-        msg_id: int,
-        msg,
-        mode: str,
-    ) -> str:
-        """Transfer a single message using strategy-based error recovery.
+    async def _settle(
+        self, db, msg_id: int, status: str, *, new_id: int | None = None, reason: str | None = None
+    ) -> None:
+        """Count one message's outcome, announce it, and make it durable.
 
-        Forwarding works from *msg_id* alone; *msg* is the message object and
-        is only needed (and only given) in copy mode.
+        Durable before anything else can interrupt: a message that was sent
+        must never be sent again.
         """
+        if self._persist_checkpoints and db:
+            await record_message(db, self.job_id, msg_id, status, dest_msg_id=new_id, error=reason)
+            await db.commit()
+        if status == _DONE:
+            self.progress.transferred_count += 1
+            self.rate_limiter.increment_daily()
+            await self._broadcast("message_transferred", {"message_id": msg_id})
+        elif status == _SKIPPED:
+            self.progress.skipped_count += 1
+            await self._broadcast("message_skipped", {"message_id": msg_id, "reason": reason})
+        else:
+            self.progress.failed_count += 1
+            await self._broadcast("message_failed", {"message_id": msg_id, "error": reason})
+
+    async def _send_unit(self, db, source_client, dest_client, dest_entity, ids: list[int], msgs: list | None) -> str:
+        """Send one message or album, recovering from errors by strategy.
+
+        Forwarding works from the ids alone; *msgs* are the message objects
+        and are only needed (and only given) in copy mode.
+        """
+        mode = self._effective_mode
         max_attempts = 3
         attempt = 0  # failed attempts that count against max_attempts; waiting out a FloodWait is not one
+        reply_to = await self._reply_target(db, msgs[0]) if msgs else None
         while True:
             try:
                 if mode == "forward":
-                    await dest_client.forward_messages(dest_entity, msg_id, source_entity_b)
-                elif mode == "relay_forward":
-                    relay_result = await source_client.forward_messages(
-                        self._relay_source, msg_id, self._source_entity_a
+                    sent = _new_ids(
+                        ids, await dest_client.forward_messages(dest_entity, _one_or_many(ids), self._source_entity_b)
                     )
-                    # forward_messages returns a single Message for a single ID, not a list
-                    relay_msg_id = relay_result.id if not isinstance(relay_result, list) else relay_result[0].id
-                    self._pending_relay_ids.append(relay_msg_id)
-                    await dest_client.forward_messages(dest_entity, relay_msg_id, self._relay_dest)
+                elif mode == "relay_forward":
+                    relayed = await self._send_to_relay(source_client, ids)
+                    relay_ids = list(relayed.values())
+                    arrived = _new_ids(
+                        relay_ids,
+                        await dest_client.forward_messages(dest_entity, _one_or_many(relay_ids), self._relay_dest),
+                    )
+                    sent = {msg_id: arrived[relay_id] for msg_id, relay_id in relayed.items() if relay_id in arrived}
                 else:
-                    await self._copy_message(dest_client, dest_entity, msg)
+                    sent = await self._copy(source_client, dest_client, dest_entity, msgs, reply_to)
 
-                if self._persist_checkpoints:
-                    await record_message(db, self.job_id, msg_id, "done")
-                await self._broadcast("message_transferred", {"message_id": msg_id})
-                return _DONE
+                for msg_id in ids:
+                    if msg_id in sent:
+                        await self._settle(db, msg_id, _DONE, new_id=sent[msg_id])
+                    else:
+                        await self._settle(db, msg_id, _SKIPPED, reason=_GONE)
+                return _SETTLED
 
             except _TransferCancelled:
                 return _CANCELLED
 
             except Exception as exc:
-                # Intercept ChatForwardsRestrictedError in relay_forward mode
                 if mode == "relay_forward" and isinstance(exc, tg_errors.ChatForwardsRestrictedError):
                     logger.warning("Source chat forbids forwarding, downgrading to copy mode")
-                    self._effective_mode = "copy"
-                    self.progress.mode = "copy"
-                    return _RETRY_AS_COPY  # the caller reads the message and copies it
+                    self._copy_by_reference = False
+                    self._effective_mode = self.progress.mode = "copy"
+                    return _TRY_AGAIN
+                if mode == "forward" and isinstance(exc, tg_errors.MessageIdInvalidError):
+                    # Either the message is gone, or the destination account joined later
+                    # and the chat hides its earlier history. The source account can tell.
+                    if await self._use_relay_group():
+                        self._effective_mode = self.progress.mode = "relay_forward"
+                        return _TRY_AGAIN
+                if mode == "relay_forward" and isinstance(exc, tg_errors.MessageIdInvalidError):
+                    if self._source_entity_b is not None:  # it is gone, not hidden: forward the rest directly
+                        self._effective_mode = self.progress.mode = "forward"
+                if reply_to is not None and _is_missing_reply_target(exc):
+                    reply_to = None  # the copy it replied to was deleted; send it without the reply
+                    continue
 
                 strategy, reason = classify(exc)
-                logger.warning("msg %d attempt %d: %s → %s", msg_id, attempt + 1, reason, strategy)
+                logger.warning("msgs %s attempt %d: %s → %s", ids, attempt + 1, reason, strategy)
 
                 if strategy == Strategy.fail:
                     auth_errors = (
@@ -795,10 +892,10 @@ class TransferEngine(EventBroadcaster):
                     raise  # propagate to _run_inner()
 
                 if strategy == Strategy.skip:
-                    if self._persist_checkpoints:
-                        await record_message(db, self.job_id, msg_id, "skipped", error=reason)
-                    await self._broadcast("message_skipped", {"message_id": msg_id, "reason": reason})
-                    return _SKIPPED
+                    if len(ids) > 1:
+                        return _SPLIT  # find out which of them it is
+                    await self._settle(db, ids[0], _SKIPPED, reason=reason)
+                    return _SETTLED
 
                 if strategy == Strategy.pause:
                     # FloodWait-specific handling
@@ -820,13 +917,85 @@ class TransferEngine(EventBroadcaster):
                 # Strategy.retry — exponential backoff
                 attempt += 1
                 if attempt >= max_attempts:
-                    if self._persist_checkpoints:
-                        await record_message(db, self.job_id, msg_id, "failed", error=reason)
-                    await self._broadcast("message_failed", {"message_id": msg_id, "error": reason})
-                    return _FAILED
+                    for msg_id in ids:
+                        await self._settle(db, msg_id, _FAILED, reason=reason)
+                    return _SETTLED
                 await self._sleep(2 ** (attempt - 1))
                 if self._cancelled:
                     return _CANCELLED
+
+    async def _send_to_relay(self, source_client, ids: list[int]) -> dict[int, int]:
+        """Forward messages to the relay group; returns each one's id there.
+
+        Raises:
+            MessageIdInvalidError: None of the messages exists any more.
+        """
+        forwarded = await source_client.forward_messages(self._relay_source, _one_or_many(ids), self._source_entity_a)
+        relayed = _new_ids(ids, forwarded)
+        self._pending_relay_ids.extend(relayed.values())
+        return relayed
+
+    # ── Copy mode ─────────────────────────────────────
+
+    async def _reply_target(self, db, msg) -> int | None:
+        """The copy of the message that *msg* replies to, if this route has transferred it."""
+        header = msg.reply_to
+        if self._route is None or not isinstance(header, types.MessageReplyHeader):
+            return None
+        if header.reply_to_peer_id is not None or not header.reply_to_msg_id:
+            return None  # a reply to a message in another chat
+        return await get_dest_msg_id_for_route(db, *self._route, source_msg_id=header.reply_to_msg_id)
+
+    async def _copy(self, source_client, dest_client, dest_entity, msgs: list, reply_to: int | None) -> dict[int, int]:
+        """Re-create messages as the destination account; returns the new id of each."""
+        if self._copy_by_reference and any(is_file(msg) for msg in msgs):
+            try:
+                files = await self._files_for_destination(source_client, dest_client, msgs)
+                if files is not None:
+                    return await copy_messages(dest_client, dest_entity, msgs, files=files, reply_to=reply_to)
+            except tg_errors.ChatForwardsRestrictedError:
+                logger.info("The source chat protects its content: files are downloaded and uploaded")
+                self._copy_by_reference = False
+            except (
+                tg_errors.MediaEmptyError,
+                tg_errors.MediaInvalidError,
+                tg_errors.FileReferenceExpiredError,
+                tg_errors.FileReferenceInvalidError,
+                tg_errors.GroupedMediaInvalidError,
+                tg_errors.MessageIdInvalidError,
+            ) as exc:
+                logger.info("Files of msgs %s cannot be sent by reference (%s)", [m.id for m in msgs], exc)
+        return await copy_messages(
+            dest_client,
+            dest_entity,
+            msgs,
+            reply_to=reply_to,
+            progress_cb=self._make_progress_cb,
+            upload_limit=self._UPLOAD_LIMIT,
+        )
+
+    async def _files_for_destination(self, source_client, dest_client, msgs: list) -> list | None:
+        """The messages' files, as the destination account may send them.
+
+        A file can be sent again without uploading it, but only with a
+        reference obtained by the account that sends it: from the source chat
+        if that account sees the messages there, else from the relay group.
+        None if neither works.
+        """
+        ids = [msg.id for msg in msgs]
+        if self._source_entity_b is not None:
+            seen = await self._read_range(dest_client, self._source_entity_b, ids[0], ids[-1])
+            if all(msg_id in seen and is_file(seen[msg_id]) for msg_id in ids):
+                return [seen[msg_id].media for msg_id in ids]
+        if not await self._use_relay_group():
+            return None
+        relayed = await self._send_to_relay(source_client, ids)
+        if len(relayed) != len(ids):
+            return None
+        seen = await self._read_range(dest_client, self._relay_dest, min(relayed.values()), max(relayed.values()))
+        if not all(relay_id in seen and is_file(seen[relay_id]) for relay_id in relayed.values()):
+            return None
+        return [seen[relayed[msg_id]].media for msg_id in ids]
 
     def _make_progress_cb(self, msg_id: int, phase: str, total_bytes: int):
         """Create a Telethon progress_callback that broadcasts download/upload %."""
@@ -855,16 +1024,6 @@ class TransferEngine(EventBroadcaster):
         return callback
 
     _UPLOAD_LIMIT = 2 * 1024 * 1024 * 1024  # 2GB — Telegram non-Premium upload limit
-
-    async def _copy_message(self, dest_client, dest_entity, msg) -> None:
-        """Download media from source, re-send via dest account."""
-        await copy_message(
-            dest_client,
-            dest_entity,
-            msg,
-            progress_cb=self._make_progress_cb,
-            upload_limit=self._UPLOAD_LIMIT,
-        )
 
     def _get_op_type(self, has_file: bool) -> str:
         if self._effective_mode == "forward":

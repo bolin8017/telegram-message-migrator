@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 # A message that hits this many FloodWaits in a row is reported as failed.
 _MAX_FLOOD_WAITS = 3
 
+# Seconds between looks at the connections, and for one attempt to connect.
+_CONNECTION_CHECK_INTERVAL = 30
+_CONNECT_TIMEOUT = 10
+
 
 class LiveForwarder(EventBroadcaster):
     """Monitors a source chat and forwards/copies incoming messages to a destination."""
@@ -42,6 +46,7 @@ class LiveForwarder(EventBroadcaster):
         self._relay_b = None
         self._pending_relay_ids: list[int] = []
         self._stopped = asyncio.Event()  # set by stop(); wakes handlers waiting out a FloodWait
+        self._connection_task: asyncio.Task | None = None
 
     async def start(
         self,
@@ -106,6 +111,7 @@ class LiveForwarder(EventBroadcaster):
         self._handler = on_new_message
         self._stopped.clear()
         self.active = True
+        self._connection_task = asyncio.create_task(self._keep_connected(source_client, dest_client))
         logger.info("Live forwarder started: chat %d → %s mode", source_chat_id, self.mode)
         self._broadcast_sync("live_started", {"source_chat_id": source_chat_id, "mode": self.mode})
 
@@ -126,8 +132,33 @@ class LiveForwarder(EventBroadcaster):
                 self._pending_relay_ids.clear()
         self.active = False
         self._stopped.set()
+        if self._connection_task is not None:
+            self._connection_task.cancel()
+            self._connection_task = None
         logger.info("Live forwarder stopped. Stats: %s", self.stats)
         self._broadcast_sync("live_stopped", self.stats.copy())
+
+    async def _keep_connected(self, source_client, dest_client) -> None:
+        """Reconnect after an outage, for as long as forwarding is on.
+
+        Telethon reconnects by itself a few times and then gives up. No new
+        message would arrive after that, and nothing would say so.
+        """
+        while True:
+            await self._sleep(_CONNECTION_CHECK_INTERVAL)
+            if not self.active:
+                return
+            for client in (dest_client, source_client):
+                if client.is_connected():
+                    continue
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
+                except OSError as exc:  # includes ConnectionError and TimeoutError
+                    logger.info("Live forwarder: still no connection to Telegram (%s)", exc)
+                    continue
+                logger.info("Live forwarder: connection to Telegram restored")
+                if client is source_client:
+                    await client.catch_up()  # asks for the messages missed meanwhile
 
     async def _handle_message(self, event, dest_client) -> None:
         msg = event.message

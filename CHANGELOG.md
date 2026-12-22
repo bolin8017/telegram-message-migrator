@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Live forwarding stopped for good, without saying so, when the connection to Telegram was lost for longer than a few attempts. It reconnects now for as long as it is on, and fetches the messages it missed.
 - The announced duration of a short copy read "at least under a minute".
 - The landing page linked to a repository that does not exist, promised files up to 4 GB, and gave self-hosting steps that did not lead to a running app.
 - Without a date range, the number of messages and the time a transfer takes were never shown: the count always came out as 0.

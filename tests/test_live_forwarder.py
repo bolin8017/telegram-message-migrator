@@ -1,4 +1,4 @@
-"""Live forwarding: what happens to a message when Telegram rate-limits it."""
+"""Live forwarding: what happens when Telegram rate-limits a message, and when the connection is lost."""
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
@@ -82,3 +82,74 @@ async def test_stopping_during_the_wait_drops_the_pending_message(monkeypatch):
     await asyncio.wait_for(handling, timeout=1.0)
     assert dest.forward_messages.await_count == 1
     assert forwarder.stats["forwarded"] == 0
+
+
+# ── A lost connection ─────────────────────────────────────────────────
+
+
+def _account(*, attempts_that_fail: int = 0) -> MagicMock:
+    """An account whose connection is lost when the test sets ``online`` to False."""
+    client = MagicMock()
+    client.online = True
+    client.is_connected = MagicMock(side_effect=lambda: client.online)
+    failures = [ConnectionError("network is down")] * attempts_that_fail
+
+    async def connect():
+        if failures:
+            raise failures.pop()
+        client.online = True
+
+    client.connect = AsyncMock(side_effect=connect)
+    client.catch_up = AsyncMock()
+    client.get_me = AsyncMock(return_value="me")
+    return client
+
+
+async def _wait_until(condition) -> None:
+    async with asyncio.timeout(2):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+async def running(monkeypatch):
+    """A started forwarder and its two accounts; the source account needs three attempts to reconnect."""
+    monkeypatch.setattr("app.live_forwarder._CONNECTION_CHECK_INTERVAL", 0.005)
+    monkeypatch.setattr("app.live_forwarder.resolve_chat", AsyncMock(return_value="chat"))
+    source, dest = _account(attempts_that_fail=2), _account()
+    sessions = MagicMock()
+    sessions.get_client = lambda account: source if account == "account_a" else dest
+    forwarder = LiveForwarder(session_manager=sessions)
+    await forwarder.start(source_chat_id=1, mode="copy")
+    yield forwarder, source, dest
+    await forwarder.stop()
+
+
+async def test_a_lost_connection_is_restored_and_missed_messages_are_fetched(running):
+    _forwarder, source, dest = running
+    source.online = dest.online = False
+
+    await _wait_until(lambda: source.catch_up.await_count)
+
+    assert source.online and dest.online
+    assert source.connect.await_count == 3
+    source.catch_up.assert_awaited_once()
+
+
+async def test_nothing_is_connected_while_the_connection_holds(running):
+    _forwarder, source, dest = running
+
+    await asyncio.sleep(0.05)
+
+    source.connect.assert_not_awaited()
+    dest.connect.assert_not_awaited()
+
+
+async def test_a_stopped_forwarder_does_not_reconnect(running):
+    forwarder, source, _dest = running
+    await forwarder.stop()
+    source.online = False
+
+    await asyncio.sleep(0.05)
+
+    source.connect.assert_not_awaited()

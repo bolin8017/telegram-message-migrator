@@ -17,17 +17,24 @@ _LIST_READ_TTL = 600  # seconds; a chat missing from a list read this recently i
 _list_read_at: WeakKeyDictionary = WeakKeyDictionary()  # client -> when its whole chat list was last read
 
 
+# What Telegram returns for a chat the account was removed from or that was deleted.
+_NO_ACCESS = (types.ChannelForbidden, types.ChatForbidden)
+
+
 class ChatNotFoundError(ValueError):
-    """The account has no chat with this id."""
+    """The account has no chat with this id, or no longer has access to it."""
 
 
 async def resolve_chat(client, chat):
     """The entity of *chat* (an id as listed by ``iter_dialogs``, or a peer) for this client.
 
     Raises:
-        ChatNotFoundError: The chat is not in the account's chat list.
+        ChatNotFoundError: The chat is not in the account's chat list, or the account has no access to it.
     """
-    return await _look_up(client, chat, client.get_entity, "entity")
+    entity = await _look_up(client, chat, client.get_entity, "entity")
+    if isinstance(entity, _NO_ACCESS):
+        raise ChatNotFoundError(f"The account has no access to chat {chat}")
+    return entity
 
 
 async def resolve_peer(client, chat):

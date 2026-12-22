@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telethon.tl import types
 
 from app.entities import ChatNotFoundError, resolve_chat
 
@@ -53,6 +54,22 @@ async def test_an_unknown_chat_is_found_in_the_chat_list():
 async def test_a_chat_the_account_does_not_have_is_reported():
     with pytest.raises(ChatNotFoundError):
         await resolve_chat(_client([1, 2]), CHANNEL)
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [
+        types.ChannelForbidden(id=1234, access_hash=1, title="Family"),
+        types.ChatForbidden(id=1234, title="Family"),
+    ],
+)
+async def test_a_chat_the_account_was_removed_from_is_reported(gone):
+    """Telegram answers with an object that says so, not with an error."""
+    client = _client([])
+    client.get_entity = AsyncMock(return_value=gone)
+
+    with pytest.raises(ChatNotFoundError):
+        await resolve_chat(client, CHANNEL)
 
 
 async def test_the_chat_list_is_not_read_again_for_every_missing_chat():

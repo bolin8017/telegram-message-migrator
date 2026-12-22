@@ -105,6 +105,7 @@
   "Auto-paused due to repeated rate limiting.": "Telegram 多次要求放慢速度，已自動暫停。",
   "Connection lost. Attempting to reconnect...": "連線中斷，正在重新連線。",
   "Failed to load transfer status.": "無法取得搬家狀態。",
+  "Telegram does not accept this file": "Telegram 不接受這個檔案",
   "no reason given": "沒有提供原因",
   "Live forwarder already running": "即時轉發已在進行中",
   "Both accounts must be connected": "兩個帳號都必須連上",

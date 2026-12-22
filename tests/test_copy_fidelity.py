@@ -351,6 +351,41 @@ async def test_an_album_is_copied_as_one_album(protected):
     assert run.engine.progress.transferred_count == 3
 
 
+async def test_an_album_of_a_picture_file_and_a_document_is_uploaded_as_files():
+    """Telegram takes no album that mixes photos and files."""
+    album = [
+        _downloadable(message(1, media=_document("image/jpeg"), album=7)),
+        _downloadable(message(2, media=_document("application/pdf"), album=7)),
+    ]
+    accounts = FakeAccounts(album, protected=True)
+
+    await run_transfer(accounts.messages, accounts, mode="copy")
+
+    assert accounts.dest.send_file.call_args.kwargs["force_document"] is True
+
+
+async def test_an_album_with_a_file_telegram_refuses_costs_that_file_only():
+    accounts = FakeAccounts([*_album(), message(9, "after")], protected=True)
+
+    send = accounts.dest.send_file.side_effect
+
+    def refuse(entity, file, **kwargs):
+        sent = send(entity, file, **kwargs)
+        if isinstance(file, list):
+            raise errors.GroupedMediaInvalidError(request=None)
+        if file == "/tmp/1.jpg":
+            raise errors.PhotoInvalidDimensionsError(request=None)
+        return sent
+
+    accounts.dest.send_file.side_effect = refuse
+
+    run = await run_transfer(accounts.messages, accounts, mode="copy")
+
+    assert run.engine.status.value == "completed"
+    assert run.events_of("message_skipped") == [{"message_id": 2, "reason": "Telegram does not accept this file"}]
+    assert run.engine.progress.transferred_count == 3
+
+
 async def test_a_deleted_picture_does_not_hold_back_the_rest_of_its_album():
     accounts = FakeAccounts(_album())
     accounts.dest.forward_messages.side_effect = lambda entity, ids, source: [MagicMock(id=1), None, MagicMock(id=3)]

@@ -59,6 +59,23 @@ LOGIN_ERRORS = (
 # for some of them only.
 _KIND_FORBIDDEN = re.compile(r"CHAT_?SEND_?\w+_?FORBIDDEN", re.IGNORECASE)
 
+_KIND_NOT_ALLOWED = "The destination chat does not allow this kind of message"
+
+# About the file or album in hand; the next message may be fine.
+_REFUSED_FILE = (
+    tg.MediaInvalidError,
+    tg.GroupedMediaInvalidError,
+    tg.MultiMediaTooLongError,
+    tg.DocumentInvalidError,
+    tg.ImageProcessFailedError,
+    tg.PhotoExtInvalidError,
+    tg.PhotoInvalidError,
+    tg.PhotoInvalidDimensionsError,
+    tg.PhotoSaveFileInvalidError,
+    tg.VideoContentTypeInvalidError,
+    tg.VideoFileInvalidError,
+)
+
 # (exception_type, strategy, human-readable reason)
 _ERROR_MAP: list[tuple[type, Strategy, str]] = [
     # ── Fatal: stop the job ──
@@ -94,6 +111,8 @@ _ERROR_MAP: list[tuple[type, Strategy, str]] = [
     (tg.FileReferenceExpiredError, Strategy.retry, "File reference expired"),
     (tg.FileReferenceInvalidError, Strategy.retry, "File reference expired"),
     (tg.FileReferenceEmptyError, Strategy.retry, "File reference expired"),
+    (tg.VoiceMessagesForbiddenError, Strategy.skip, _KIND_NOT_ALLOWED),
+    *((refused, Strategy.skip, "Telegram does not accept this file") for refused in _REFUSED_FILE),
     # ── Pause: Telegram says how long to wait ──
     (tg.FloodWaitError, Strategy.pause, "Rate limited by Telegram"),
     (tg.FloodPremiumWaitError, Strategy.pause, "Rate limited by Telegram"),
@@ -115,7 +134,7 @@ def classify(exc: Exception) -> tuple[Strategy, str]:
         if isinstance(exc, exc_type):
             return strategy, reason
     if isinstance(exc, tg.RPCError) and _KIND_FORBIDDEN.search(f"{type(exc).__name__} {getattr(exc, 'message', '')}"):
-        return Strategy.skip, "The destination chat does not allow this kind of message"
+        return Strategy.skip, _KIND_NOT_ALLOWED
     # Unknown errors: fail rather than retry (non-transient assumption —
     # programming bugs and unexpected errors won't fix themselves on retry)
     return Strategy.fail, "Unexpected error"

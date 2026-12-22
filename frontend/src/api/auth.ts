@@ -26,6 +26,22 @@ export async function submit2FA(account: AccountKey, password: string) {
   );
 }
 
+interface QrLoginStatus {
+  status: 'waiting' | '2fa_required' | 'success';
+  /** What the QR code says, while waiting. It changes about every 30 seconds. */
+  url?: string;
+  user?: AccountInfo | null;
+}
+
+export async function startQrLogin(account: AccountKey) {
+  return apiFetch<QrLoginStatus>(`/api/auth/qr/${account}`, { method: 'POST' });
+}
+
+/** Has the code been scanned? Completes the login if so. */
+export async function checkQrLogin(account: AccountKey) {
+  return apiFetch<QrLoginStatus>(`/api/auth/qr/${account}/check`, { method: 'POST' });
+}
+
 export async function logout(account: AccountKey) {
   return apiFetch<{ status: string }>(`/api/auth/logout/${account}`, {
     method: 'POST',

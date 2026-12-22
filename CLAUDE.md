@@ -130,6 +130,7 @@ telegram-message-migrator/
 - Telegram API credentials (`api_id`, `api_hash`) come from `.env` — never commit
 - Telethon `.session` files store auth state — must be in `.gitignore`
 - Respect Telegram flood limits — conservative rate limiting with jitter and exponential backoff
+- A QR login (`SessionManager.start_qr_login`) waits for the scan in a background task, because Telethon must be listening while the code is scanned; the page polls `/api/auth/qr/{account}/check`, and that request (or `/api/auth/status`) stores the finished login
 - Two concurrent Telethon sessions (Account A + Account B) managed independently via SessionManager
 - Message traversal: read history newest to oldest with `iter_messages` and keep ids, not `Message` objects (`TransferEngine._collect_plan`); copy mode re-reads objects in id ranges (`min_id` / `max_id`). Do not use `reverse=True` or fetch-by-id in the transfer loop: an earlier version recorded hangs and throttling with them, and nobody has measured since
 - Job records (`transfers`, `messages`) hold ids and job settings, never message content. A hosted user's rows carry `owner_user_id` (single-user rows: NULL) and every read of them is scoped to that owner; they are deleted by "delete my data" and when the user's last session row is gone (`delete_orphaned_transfers`). Stop a job with `await engine.stop()` before deleting its rows: a job that is merely cancelled still records the message it has in hand

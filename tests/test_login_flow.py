@@ -7,7 +7,9 @@ credentials the user submitted, and nothing can be started without a
 session. Asking for a code again simply replaces the login in progress.
 """
 
+import asyncio
 import time
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
@@ -385,3 +387,179 @@ async def test_flood_wait_on_two_factor_reports_the_wait(single_app, telegram):
 
     assert resp.status_code == 429
     assert resp.json()["wait_seconds"] == 300
+
+
+# ── Login by QR code ──────────────────────────────────────────────────
+
+
+class _QrCode:
+    """Telethon's QRLogin: a code that is scanned, or not, as the test says."""
+
+    def __init__(self, client: MagicMock) -> None:
+        self._client = client
+        self.codes = 0
+        self.scan: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.recreate_error: Exception | None = None
+
+    @property
+    def url(self) -> str:
+        return f"tg://login?token={self.codes}"
+
+    @property
+    def expires(self) -> datetime:
+        return datetime.now(UTC) + timedelta(seconds=30)
+
+    async def recreate(self) -> None:
+        if self.recreate_error:
+            raise self.recreate_error
+        self.codes += 1
+
+    async def wait(self, timeout: float) -> None:
+        await asyncio.shield(self.scan)
+        await self._client.sign_in()
+
+    async def happens(self, outcome: Exception | None) -> None:
+        """The phone scans the code (None), or the wait ends with *outcome*."""
+        await asyncio.sleep(0.01)  # the background task begins to wait
+        scan, self.scan = self.scan, asyncio.get_running_loop().create_future()
+        if outcome is None:
+            scan.set_result(None)
+        else:
+            scan.set_exception(outcome)
+        await asyncio.sleep(0.01)  # and goes on
+
+
+@pytest.fixture
+def qr_codes(telegram, monkeypatch) -> list[_QrCode]:
+    """The codes asked for, in order."""
+    made: list[_QrCode] = []
+    create_client = SessionManager._create_client
+
+    def with_qr_login(self, account, session_string=None):
+        client = create_client(self, account, session_string)
+
+        async def qr_login(ignored_ids=None):
+            code = _QrCode(client)
+            code.ignored_ids = ignored_ids
+            made.append(code)
+            return code
+
+        client.qr_login = AsyncMock(side_effect=qr_login)
+        return client
+
+    monkeypatch.setattr(SessionManager, "_create_client", with_qr_login)
+    return made
+
+
+async def test_scanning_the_code_logs_in_and_stores_the_login(multi_app, qr_codes):
+    async with _http(multi_app) as http:
+        token = await _setup(http)
+        offered = await http.post("/api/auth/qr/account_a")
+        waiting = await http.post("/api/auth/qr/account_a/check")
+
+        await qr_codes[0].happens(None)
+        done = await http.post("/api/auth/qr/account_a/check")
+
+    assert offered.json() == waiting.json() == {"status": "waiting", "url": "tg://login?token=0"}
+    assert done.json()["status"] == "success"
+    assert done.json()["user"]["name"] == "Ada"
+    async with aiosqlite.connect(multi_app.state.db_path) as db:
+        cursor = await db.execute(
+            "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
+        )
+        assert (await cursor.fetchone())[0] is not None
+
+
+async def test_a_scan_is_not_lost_when_the_page_is_reloaded(multi_app, qr_codes):
+    async with _http(multi_app) as http:
+        token = await _setup(http)
+        await http.post("/api/auth/qr/account_a")
+        await qr_codes[0].happens(None)
+
+        status = await http.get("/api/auth/status")
+
+    assert status.json()["account_a"]["name"] == "Ada"
+    async with aiosqlite.connect(multi_app.state.db_path) as db:
+        cursor = await db.execute(
+            "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
+        )
+        assert (await cursor.fetchone())[0] is not None
+
+
+async def test_an_expired_code_is_replaced_by_a_new_one(single_app, qr_codes):
+    async with _http(single_app) as http:
+        await http.post("/api/auth/qr/account_a")
+
+        await qr_codes[0].happens(TimeoutError())
+        waiting = await http.post("/api/auth/qr/account_a/check")
+
+    assert waiting.json() == {"status": "waiting", "url": "tg://login?token=1"}
+
+
+async def test_codes_are_not_renewed_forever(single_app, qr_codes, monkeypatch):
+    async with _http(single_app) as http:
+        monkeypatch.setattr("app.telegram_client.LOGIN_TTL_SECONDS", -1)
+        await http.post("/api/auth/qr/account_a")
+
+        await qr_codes[0].happens(TimeoutError())
+        expired = await http.post("/api/auth/qr/account_a/check")
+
+    assert expired.status_code == 400
+    assert "not scanned in time" in expired.json()["detail"]
+
+
+async def test_a_scanned_account_with_a_password_asks_for_it(single_app, telegram, qr_codes):
+    async with _http(single_app) as http:
+        await http.post("/api/auth/qr/account_a")
+        await qr_codes[0].happens(errors.SessionPasswordNeededError(request=None))
+        needs_password = await http.post("/api/auth/qr/account_a/check")
+
+        done = await http.post("/api/auth/submit-2fa/account_a", json={"password": "hunter2"})
+
+    assert needs_password.json() == {"status": "2fa_required"}
+    assert done.json()["status"] == "success"
+    _client_of(telegram).sign_in.assert_awaited_once_with(password="hunter2")
+
+
+async def test_a_login_completed_unnoticed_is_ended_and_can_be_repeated(single_app, telegram, qr_codes):
+    """Telegram says "logged in" where Telethon expects a new code: no device may stay behind."""
+    async with _http(single_app) as http:
+        await http.post("/api/auth/qr/account_a")
+        qr_codes[0].recreate_error = AttributeError("'LoginTokenSuccess' object has no attribute 'token'")
+        await qr_codes[0].happens(TimeoutError())
+        failed = await http.post("/api/auth/qr/account_a/check")
+
+        again = await http.post("/api/auth/qr/account_a")
+
+    assert failed.status_code == 502
+    telegram[0][2].log_out.assert_awaited_once()
+    assert again.json()["status"] == "waiting"
+
+
+async def test_the_account_in_the_other_slot_is_not_accepted(single_app, qr_codes):
+    async with _http(single_app) as http:
+        await http.post("/api/auth/qr/account_a")
+        await qr_codes[0].happens(None)
+        await http.post("/api/auth/qr/account_a/check")
+
+        await http.post("/api/auth/qr/account_b")
+
+    assert (qr_codes[0].ignored_ids, qr_codes[1].ignored_ids) == (None, [111])
+
+
+async def test_asking_for_a_code_by_phone_ends_the_qr_login(single_app, qr_codes):
+    async with _http(single_app) as http:
+        await http.post("/api/auth/qr/account_a")
+        await http.post("/api/auth/send-code/account_a", json={"phone": PHONE})
+
+        check = await http.post("/api/auth/qr/account_a/check")
+
+    assert check.status_code == 400
+
+
+async def test_a_qr_login_needs_a_session(multi_app, telegram):
+    async with _http(multi_app) as http:
+        offered = await http.post("/api/auth/qr/account_a")
+
+    assert offered.status_code == 401
+    assert telegram == []

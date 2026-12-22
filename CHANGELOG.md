@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A relay group that the other account could not join (for example because it is in as many groups as Telegram allows) was left behind and another one was created, in copy mode for every file. The same group is now used until the account can join it, and a job that cannot have one asks once.
+- Transferring a chat again failed when the account had been removed from the chat created for it, or that chat had been deleted. A new one is created, as intended.
 - More messages than the daily cap could be sent within 24 hours when a job or chat started while yesterday's messages were just leaving the count. The cap now holds for any 24 hours.
 - Live forwarding stopped for good, without saying so, when the connection to Telegram was lost for longer than a few attempts. It reconnects now for as long as it is on, and fetches the messages it missed.
 - The announced duration of a short copy read "at least under a minute".

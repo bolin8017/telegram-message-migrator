@@ -139,6 +139,19 @@ async def test_a_deleted_chat_is_made_again_and_filled_from_the_start():
     assert accounts.forwarded_ids == [1, 2, 1, 2]
 
 
+async def test_a_chat_the_account_was_removed_from_is_made_again():
+    """Telegram answers with an object that says so, not with an error."""
+    accounts, destination = _accounts()
+    await _run(accounts)
+    [chat] = destination.created
+    destination.created[0] = types.ChannelForbidden(id=chat.id, access_hash=1, title=chat.title)
+
+    run = await _run(accounts)
+
+    assert len(destination.created) == 2
+    assert run.engine.progress.transferred_count == 2
+
+
 async def test_nothing_to_transfer_creates_nothing():
     accounts, destination = _accounts(0)
 

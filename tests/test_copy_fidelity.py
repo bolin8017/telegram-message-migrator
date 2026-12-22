@@ -266,6 +266,16 @@ async def test_no_relay_group_means_download_and_upload():
     assert run.accounts.dest.send_file.call_args.args[1] == "/tmp/photo.jpg"
 
 
+async def test_a_relay_group_that_is_not_to_be_had_is_asked_for_once():
+    accounts = FakeAccounts([_downloadable(message(i, media=_photo())) for i in (1, 2, 3)], dest_sees_source=False)
+    accounts.session_manager.ensure_relay_group = AsyncMock(side_effect=errors.ChannelsTooMuchError(request=None))
+
+    run = await run_transfer(accounts.messages, accounts, mode="copy")
+
+    assert run.engine.progress.transferred_count == 3
+    assert accounts.session_manager.ensure_relay_group.await_count == 1
+
+
 async def test_file_that_cannot_be_downloaded_is_skipped_not_fatal():
     accounts = FakeAccounts([_downloadable(message(1, media=_photo()), None), message(2, "after")], protected=True)
 

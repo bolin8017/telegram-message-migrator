@@ -9,8 +9,10 @@ from typing import Literal
 from telethon import TelegramClient, errors, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import types
+from telethon.tl.functions.channels import CreateChannelRequest
+from telethon.tl.functions.messages import ExportChatInviteRequest, ImportChatInviteRequest
 
-from .entities import resolve_chat
+from .entities import ChatNotFoundError, resolve_chat
 
 _CONNECT_TIMEOUT = 10.0  # seconds
 _log = logging.getLogger(__name__)
@@ -284,6 +286,7 @@ class SessionManager:
         later SessionManager for the same two accounts (after a restart, or in
         another browser session) finds it instead of creating one more.
         """
+        from .config import get_settings
         from .database import delete_relay_group_record, get_db, get_relay_group, save_relay_group
 
         async with self._relay_lock:
@@ -305,60 +308,50 @@ class SessionManager:
                     if record:
                         self._relay_group_id = record["group_id"]
 
-                # Verify existing group is accessible
-                if self._relay_group_id:
-                    try:
-                        peer = types.PeerChannel(self._relay_group_id)
-                        self._relay_entity_a = await resolve_chat(source, peer)
-                        self._relay_entity_b = await resolve_chat(dest, peer)
-                        return self._relay_entity_a, self._relay_entity_b
-                    except (ValueError, errors.RPCError):
-                        _log.info("Relay group %s is no longer reachable; creating a new one", self._relay_group_id)
+                entity_a = entity_b = None
+                if self._relay_group_id is not None:
+                    entity_a = await self._member_of(source, self._relay_group_id)
+                    if entity_a is not None:
+                        entity_b = await self._member_of(dest, self._relay_group_id)
+                    else:
+                        _log.info("Relay group %s is gone; creating a new one", self._relay_group_id)
                         self._relay_group_id = None
-                        self._relay_entity_a = None
-                        self._relay_entity_b = None
                         await delete_relay_group_record(db, key)
 
-                # Create new supergroup
-                from telethon.tl.functions.channels import CreateChannelRequest
-                from telethon.tl.functions.messages import (
-                    ExportChatInviteRequest,
-                    ImportChatInviteRequest,
-                )
+                if entity_a is None:
+                    s = get_settings()
+                    result = await source(CreateChannelRequest(title=s.relay_group_title, about="", megagroup=True))
+                    self._relay_group_id = result.chats[0].id
+                    # Record it before the join: if that fails, the group already
+                    # exists and the next attempt must find it, not make another.
+                    await save_relay_group(db, key, self._relay_group_id)
+                    entity_a = await resolve_chat(source, types.PeerChannel(self._relay_group_id))
 
-                from .config import get_settings
+                if entity_b is None:
+                    entity_b = await self._join_relay_group(source, dest, entity_a)
 
-                s = get_settings()
-                result = await source.__call__(
-                    CreateChannelRequest(title=s.relay_group_title, about="", megagroup=True)
-                )
-                group_id = result.chats[0].id
-                self._relay_group_id = group_id
-                # Record it before the join: if that fails, the group already
-                # exists and the next attempt must find it, not make another.
-                await save_relay_group(db, key, group_id)
-
-                peer = types.PeerChannel(group_id)
-                entity_a = await resolve_chat(source, peer)
-                invite = await source.__call__(ExportChatInviteRequest(entity_a))
-
-                invite_hash = invite.link.split("/")[-1]
-                if invite_hash.startswith("+"):
-                    invite_hash = invite_hash[1:]
-                try:
-                    await dest.__call__(ImportChatInviteRequest(invite_hash))
-                except errors.RPCError:
-                    invite = await source.__call__(ExportChatInviteRequest(entity_a))
-                    invite_hash = invite.link.split("/")[-1]
-                    if invite_hash.startswith("+"):
-                        invite_hash = invite_hash[1:]
-                    await dest.__call__(ImportChatInviteRequest(invite_hash))
-
-                self._relay_entity_a = entity_a
-                self._relay_entity_b = await resolve_chat(dest, peer)
-                return self._relay_entity_a, self._relay_entity_b
+                self._relay_entity_a, self._relay_entity_b = entity_a, entity_b
+                return entity_a, entity_b
             finally:
                 await db.close()
+
+    @staticmethod
+    async def _member_of(client: TelegramClient, group_id: int):
+        """The relay group as this account sees it, or None if the account is not in it."""
+        try:
+            entity = await resolve_chat(client, types.PeerChannel(group_id))
+        except (ChatNotFoundError, errors.ChannelPrivateError, errors.ChannelInvalidError):
+            return None
+        return None if getattr(entity, "left", False) else entity
+
+    async def _join_relay_group(self, source: TelegramClient, dest: TelegramClient, entity_a):
+        """Bring the other account into the relay group with an invite link."""
+        invite = await source(ExportChatInviteRequest(entity_a))
+        try:
+            await dest(ImportChatInviteRequest(invite.link.split("/")[-1].removeprefix("+")))
+        except errors.UserAlreadyParticipantError:
+            pass
+        return await resolve_chat(dest, types.PeerChannel(self._relay_group_id))
 
     async def delete_relay_group(self) -> None:
         """Delete the relay group from Telegram and forget it, here and in the database."""

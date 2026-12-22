@@ -306,6 +306,7 @@ class TransferEngine(EventBroadcaster):
         self._window_ids = set()
         self._author_names = {}
         self._relay_source = self._relay_dest = None  # depend on the direction of the job
+        self._no_relay_group = False
         self._source_entity_a = self._source_entity_b = None
         self._route = None
         self._copy_by_reference = True
@@ -742,14 +743,22 @@ class TransferEngine(EventBroadcaster):
                 raise asyncio.CancelledError
 
     async def _use_relay_group(self) -> bool:
-        """Get the relay group, creating it if needed. False if there is none to be had."""
+        """Get the relay group, creating it if needed. False if this job has to do without one."""
         if self._relay_source is not None:
             return True
-        try:
-            relay_a, relay_b = await self._session_manager.ensure_relay_group()
-        except Exception:
-            logger.warning("Relay group unavailable", exc_info=True)
+        if self._no_relay_group:
             return False
+        while True:
+            try:
+                relay_a, relay_b = await self._session_manager.ensure_relay_group()
+                break
+            except Exception as exc:
+                if isinstance(exc, OSError) and await self._restore_connection():
+                    continue
+                # Not asked for again: a copy job needs it for every file.
+                logger.warning("Relay group unavailable for this job", exc_info=True)
+                self._no_relay_group = True
+                return False
         # Access hashes differ per account: each side must use its own view.
         a_sends = self.config.source_account == "account_a"
         self._relay_source, self._relay_dest = (relay_a, relay_b) if a_sends else (relay_b, relay_a)

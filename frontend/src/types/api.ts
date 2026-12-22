@@ -27,6 +27,10 @@ export interface ChatInfo {
   type: 'user' | 'group' | 'supergroup' | 'channel';
   unread_count: number;
   last_message_date: string | null;
+  /** The account's own Saved Messages. */
+  is_self: boolean;
+  /** False for a channel the account only reads. */
+  can_post: boolean;
 }
 
 export interface MessageInfo {
@@ -43,7 +47,6 @@ export interface MessageInfo {
 
 export interface ChatListResponse {
   chats: ChatInfo[];
-  has_more: boolean;
 }
 
 export interface MessageListResponse {

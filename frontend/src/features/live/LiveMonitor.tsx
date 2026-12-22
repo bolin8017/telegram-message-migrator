@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { startLive, stopLive, getLiveStatus } from '../../api/live';
-import { listChats } from '../../api/chats';
-import { getTargetChats } from '../../api/transfer';
+import { useChats } from '../../hooks/useChats';
 import { useLiveStore } from '../../stores/liveStore';
 import { ApiError } from '../../api/client';
 import type { LiveForwardStart } from '../../types/api';
@@ -46,22 +45,14 @@ export default function LiveMonitor() {
   }, [setStatus, t]);
 
   // ── Source chats query (Account A) ────────────────────
-  const { data: sourceChatsData, isLoading: sourceChatsLoading } = useQuery({
-    queryKey: ['liveSourceChats'],
-    queryFn: () => listChats('account_a', { limit: 100 }),
-    enabled: !active,
-  });
-
-  const sourceChats = sourceChatsData?.chats ?? [];
+  const { data: sourceChats = [], isLoading: sourceChatsLoading } = useChats('account_a');
 
   // ── Target chats query (Account B) ────────────────────
-  const { data: targetChatsData, isLoading: targetChatsLoading } = useQuery({
-    queryKey: ['liveTargetChats'],
-    queryFn: () => getTargetChats(),
-    enabled: !active && targetType === 'manual',
-  });
-
-  const targetChats = targetChatsData?.chats ?? [];
+  const { data: targetAccountChats, isLoading: targetChatsLoading } = useChats(
+    'account_b',
+    !active && targetType === 'manual',
+  );
+  const targetChats = (targetAccountChats ?? []).filter((chat) => chat.can_post);
 
   // ── Start mutation ────────────────────────────────────
   const startMutation = useMutation({

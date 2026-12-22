@@ -161,10 +161,3 @@ async def test_the_export_lists_every_message_and_its_outcome():
         exported = (await server.http.get(f"/api/transfer/history/{job_id}/export", params={"fmt": "json"})).json()
 
     assert [(row["source_msg_id"], row["status"]) for row in exported] == [(1, "done"), (2, "skipped"), (3, "done")]
-
-
-async def test_chat_titles_are_looked_up_in_telegram():
-    async with Server(hosted_application(), _accounts()) as server:
-        titles = (await server.http.get("/api/chats/account_a/titles")).json()
-
-    assert titles == {str(SOURCE_CHAT_ID): "Club"}

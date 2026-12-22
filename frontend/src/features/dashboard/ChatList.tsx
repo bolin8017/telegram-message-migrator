@@ -1,10 +1,8 @@
-import { useRef, useState } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { listChats } from '../../api/chats';
-import { useDebounce } from '../../hooks/useDebounce';
+import { useChats } from '../../hooks/useChats';
 import type { AccountKey, ChatInfo } from '../../types/api';
 
 const CHAT_TYPE_EMOJI: Record<ChatInfo['type'], string> = {
@@ -43,8 +41,6 @@ function formatRelativeDate(isoDate: string | null, t: TFunction, language: stri
   });
 }
 
-const PAGE_SIZE = 50;
-
 export default function ChatList({
   account,
   onSelectChat,
@@ -53,24 +49,15 @@ export default function ChatList({
   const { t, i18n } = useTranslation();
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOption>('recent');
-  const debouncedSearch = useDebounce(search, 300);
+  const { data: allChats, isLoading, error } = useChats(account);
 
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useInfiniteQuery({
-      queryKey: ['chats', account, debouncedSearch, sort],
-      queryFn: ({ pageParam = 0 }) =>
-        listChats(account, {
-          limit: PAGE_SIZE,
-          offset: pageParam as number,
-          search: debouncedSearch || undefined,
-          sort,
-        }),
-      getNextPageParam: (lastPage, allPages) =>
-        lastPage.has_more ? allPages.length * PAGE_SIZE : undefined,
-      initialPageParam: 0,
-    });
-
-  const chats = data?.pages.flatMap((p) => p.chats) ?? [];
+  const chats = useMemo(() => {
+    const wanted = search.trim().toLowerCase();
+    const found = (allChats ?? []).filter((chat) => chat.title.toLowerCase().includes(wanted));
+    if (sort === 'name') found.sort((a, b) => a.title.localeCompare(b.title, i18n.language));
+    if (sort === 'unread') found.sort((a, b) => b.unread_count - a.unread_count);
+    return found; // "recent" is the order they come in
+  }, [allChats, search, sort, i18n.language]);
 
   const parentRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line react-hooks/incompatible-library -- only relevant to React Compiler's automatic memoization, which this project does not use
@@ -80,16 +67,6 @@ export default function ChatList({
     estimateSize: () => 64,
     overscan: 5,
   });
-
-  // Detect scroll to bottom for infinite loading
-  function handleScroll() {
-    const el = parentRef.current;
-    if (!el || !hasNextPage || isFetchingNextPage) return;
-    const { scrollTop, scrollHeight, clientHeight } = el;
-    if (scrollHeight - scrollTop - clientHeight < 100) {
-      void fetchNextPage();
-    }
-  }
 
   return (
     <div className="flex flex-col h-full">
@@ -126,16 +103,16 @@ export default function ChatList({
             </div>
           ))}
         </div>
+      ) : error ? (
+        <div className="p-3">
+          <div className="alert alert-error text-sm">{error.message}</div>
+        </div>
       ) : chats.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-base-content/50 p-4">
-          {debouncedSearch ? t('chatList.noMatch') : t('chatList.none')}
+          {search ? t('chatList.noMatch') : t('chatList.none')}
         </div>
       ) : (
-        <div
-          ref={parentRef}
-          className="flex-1 overflow-auto"
-          onScroll={handleScroll}
-        >
+        <div ref={parentRef} className="flex-1 overflow-auto">
           <div
             className="relative w-full"
             style={{ height: `${virtualizer.getTotalSize()}px` }}
@@ -184,11 +161,6 @@ export default function ChatList({
               );
             })}
           </div>
-          {isFetchingNextPage && (
-            <div className="flex justify-center py-3">
-              <span className="loading loading-spinner loading-sm" />
-            </div>
-          )}
         </div>
       )}
     </div>

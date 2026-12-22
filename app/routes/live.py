@@ -11,6 +11,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from ..entities import ChatNotFoundError
 from ..middleware import get_user_context, resolve_session_manager
 from ..models import LiveForwardStart
 
@@ -67,6 +68,8 @@ async def start_live(request: Request, config: LiveForwardStart):
             keyword_whitelist=config.keyword_whitelist,
             keyword_blacklist=config.keyword_blacklist,
         )
+    except ChatNotFoundError as e:
+        raise HTTPException(404, "Chat not found.") from e
     except RuntimeError as e:
         raise HTTPException(409, str(e))
 

@@ -81,7 +81,8 @@ class _Telegram:
         client.is_user_authorized = AsyncMock(return_value=True)
         client.get_me = AsyncMock(return_value=MagicMock(user_id=user_id))
 
-        async def get_entity(group_id):
+        async def get_entity(peer):
+            group_id = peer.channel_id
             if group_id in self.unreachable or group_id in self.deleted:
                 raise ValueError("Cannot find any entity")
             return f"group-{group_id}-as-{user_id}"
@@ -98,7 +99,12 @@ class _Telegram:
                 self.deleted.append(int(request.channel.split("-")[1]))
             return MagicMock()
 
+        async def iter_dialogs(*args, **kwargs):
+            for dialog in ():  # nothing the lookup above does not know
+                yield dialog
+
         client.get_entity = AsyncMock(side_effect=get_entity)
+        client.iter_dialogs = iter_dialogs
         client.side_effect = call  # `await client(request)`
         client.__call__ = AsyncMock(side_effect=call)
         return client

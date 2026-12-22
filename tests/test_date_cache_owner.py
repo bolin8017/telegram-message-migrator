@@ -56,6 +56,7 @@ def _session(token: str, telegram_ids: dict[str, int], days: list[int]) -> uc.Us
             yield _message(day)
 
     client.iter_messages = iter_messages
+    client.get_input_entity = AsyncMock(side_effect=lambda chat_id: chat_id)
     client.log_out = AsyncMock()
 
     sm = MagicMock()

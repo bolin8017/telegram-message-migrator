@@ -7,6 +7,7 @@ from telethon import errors as tg_errors
 from telethon import events
 
 from .config import get_settings
+from .entities import ChatNotFoundError, has_shared_message_ids, resolve_chat
 from .error_strategies import Strategy, classify
 from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_message
@@ -72,46 +73,28 @@ class LiveForwarder(EventBroadcaster):
         if target_type == "saved_messages":
             self.dest_entity = await dest_client.get_me()
         else:
-            self.dest_entity = await dest_client.get_entity(target_chat_id)
+            self.dest_entity = await resolve_chat(dest_client, target_chat_id)
 
-        # Resolve source for Account B (forward mode needs it)
+        self._source_entity_a = await resolve_chat(source_client, source_chat_id)
+
+        # Forwarding directly needs Account B to see the source chat, and to
+        # know its messages by the same ids.
         self.source_entity_b = None
         effective_mode = mode
-
-        # Check if source is a private chat (Account A's perspective)
-        # Cache the entity for reuse in _handle_message relay_forward branch
-        try:
-            source_entity = await source_client.get_entity(source_chat_id)
-            from telethon.tl.types import User
-
-            is_private = isinstance(source_entity, User)
-        except Exception:
-            is_private = True
-            source_entity = None
-        self._source_entity_a = source_entity
-
-        if is_private and mode == "forward":
-            # Private chat: Account B can't forward directly, but Account A
-            # can forward via relay group (A has access to its own private chats)
-            try:
-                self._relay_a, self._relay_b = await self._session_manager.ensure_relay_group()
-                effective_mode = "relay_forward"
-                logger.info("Private chat: live forwarder using relay group")
-            except Exception:
-                logger.warning("Relay unavailable for private chat, falling back to copy")
-                effective_mode = "copy"
-        elif mode == "forward":
-            try:
-                # Account B must also see the source for direct forward
-                self.source_entity_b = await dest_client.get_entity(source_chat_id)
-            except Exception:
-                # Try relay group
+        if mode == "forward":
+            if has_shared_message_ids(self._source_entity_a):
+                try:
+                    self.source_entity_b = await resolve_chat(dest_client, source_chat_id)
+                except (ChatNotFoundError, tg_errors.RPCError):
+                    logger.info("Account B cannot see the source chat")
+            if self.source_entity_b is None:
+                # Account A can forward to a relay group both accounts are in.
                 try:
                     self._relay_a, self._relay_b = await self._session_manager.ensure_relay_group()
                     effective_mode = "relay_forward"
                     logger.info("Live forwarder using relay group")
                 except Exception:
-                    logger.warning("Relay unavailable, falling back to copy")
+                    logger.warning("Relay unavailable, falling back to copy", exc_info=True)
                     effective_mode = "copy"
         self.mode = effective_mode
 

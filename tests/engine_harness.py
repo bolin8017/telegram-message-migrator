@@ -61,6 +61,9 @@ class FakeAccounts:
 
     messages: list[Message]
     dest_sees_source: bool = True  # False: the destination account is not in the source chat
+    source_entity: object = field(
+        default_factory=lambda: types.Channel(id=SOURCE_CHAT_ID, title="src", photo=None, date=None)
+    )
     account_ids: dict = field(default_factory=lambda: {"account_a": 111, "account_b": 222})  # Telegram user ids
     source: MagicMock = field(default_factory=MagicMock)
     dest: MagicMock = field(default_factory=MagicMock)
@@ -70,9 +73,10 @@ class FakeAccounts:
         self.reads: list[dict] = []  # keyword arguments of every history read
         self.source.iter_messages = self._iter_messages
         self.source.forward_messages = AsyncMock(side_effect=lambda relay, msg_id, src: MagicMock(id=msg_id + 9000))
-        self.source.get_entity = AsyncMock(
-            return_value=types.Channel(id=SOURCE_CHAT_ID, title="src", photo=None, date=None)
-        )
+        self.source.get_entity = AsyncMock(side_effect=lambda chat_id: self.source_entity)
+        self.source.get_input_entity = AsyncMock(side_effect=lambda chat_id: chat_id)
+        self.source.iter_dialogs = self._no_dialogs
+        self.dest.iter_dialogs = self._no_dialogs
         self.dest.get_entity = AsyncMock(side_effect=self._dest_get_entity)
         self.dest.get_me = AsyncMock(return_value="dest-self")
         self.dest.forward_messages = AsyncMock()
@@ -84,6 +88,10 @@ class FakeAccounts:
         self.session_manager.get_account_id = AsyncMock(side_effect=lambda account: self.account_ids[account])
         self.session_manager.cleanup_relay_messages = AsyncMock()
         self.session_manager.ensure_relay_group = AsyncMock(return_value=("relay-as-a", "relay-as-b"))
+
+    async def _no_dialogs(self, *args, **kwargs):
+        for dialog in ():
+            yield dialog
 
     async def _dest_get_entity(self, chat_id):
         if chat_id == SOURCE_CHAT_ID and not self.dest_sees_source:

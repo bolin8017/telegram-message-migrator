@@ -21,6 +21,7 @@ from .database import (
     set_transfer_route,
     update_transfer_status,
 )
+from .entities import ChatNotFoundError, has_shared_message_ids, resolve_chat
 from .error_strategies import Strategy, classify
 from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_message
@@ -136,8 +137,9 @@ class TransferEngine(EventBroadcaster):
         self._has_slot = False  # holds one of the instance's job slots (see _take_slot)
         self._owner_user_id: int | None = None  # hosted user the current job belongs to
         self._effective_mode: str = "forward"
-        self._relay_a = None
-        self._relay_b = None
+        # The relay group as the source and as the destination account see it.
+        self._relay_source = None
+        self._relay_dest = None
         self._pending_relay_ids: list[int] = []
         self._source_entity_a = None
         # Copy mode: message objects of the id range currently being copied.
@@ -396,43 +398,27 @@ class TransferEngine(EventBroadcaster):
             if cfg.target_type.value == "saved_messages":
                 dest_entity = await dest_client.get_me()
             else:
-                dest_entity = await dest_client.get_entity(cfg.target_chat_id)
+                dest_entity = await resolve_chat(dest_client, cfg.target_chat_id)
 
-            # Resolve source entity for Account B (needed for forward mode)
-            # Account B must also be able to see the source chat
+            source_entity_a = await resolve_chat(source_client, cfg.source_chat_id)
+
+            # Forwarding directly needs the destination account to see the source
+            # chat, and to know its messages by the same ids.
             source_entity_b = None
-
-            # If source is a private/user chat, forward mode won't work —
-            # Account B can't see Account A's private messages.
-            try:
-                source_entity_a = await source_client.get_entity(cfg.source_chat_id)
-                from telethon.tl.types import User
-
-                is_private = isinstance(source_entity_a, User)
-            except Exception:
-                is_private = True
-                source_entity_a = None
-
-            if is_private and self._effective_mode == "forward":
-                # Private chat: Account B can't forward directly, but Account A
-                # can forward via relay group (A has access to its own private chats)
-                try:
-                    self._relay_a, self._relay_b = await self._session_manager.ensure_relay_group()
-                    self._effective_mode = "relay_forward"
-                    logger.info("Private chat: using relay group for forwarding")
-                except Exception:
-                    logger.warning("Relay group unavailable for private chat, falling back to copy mode")
-                    self._effective_mode = "copy"
-            elif self._effective_mode == "forward":
-                try:
-                    source_entity_b = await dest_client.get_entity(cfg.source_chat_id)
-                except Exception:
+            if self._effective_mode == "forward":
+                if has_shared_message_ids(source_entity_a):
                     try:
-                        self._relay_a, self._relay_b = await self._session_manager.ensure_relay_group()
+                        source_entity_b = await resolve_chat(dest_client, cfg.source_chat_id)
+                    except (ChatNotFoundError, tg_errors.RPCError):
+                        logger.info("The destination account cannot see the source chat")
+                if source_entity_b is None:
+                    # The source account can forward to a relay group both accounts are in.
+                    try:
+                        await self._use_relay_group(source_account)
                         self._effective_mode = "relay_forward"
                         logger.info("Using relay group for forwarding")
                     except Exception:
-                        logger.warning("Relay group unavailable, falling back to copy mode")
+                        logger.warning("Relay group unavailable, falling back to copy mode", exc_info=True)
                         self._effective_mode = "copy"
 
             # Store source_entity_a for reuse in _transfer_message relay_forward branch
@@ -588,6 +574,13 @@ class TransferEngine(EventBroadcaster):
                     logger.error("Final db.commit() failed — message records may be lost", exc_info=True)
                 await db.close()
 
+    async def _use_relay_group(self, source_account: str) -> None:
+        """Get the relay group, creating it if needed, for sending from *source_account*."""
+        relay_a, relay_b = await self._session_manager.ensure_relay_group()
+        # Access hashes differ per account: each side must use its own view.
+        a_sends = source_account == "account_a"
+        self._relay_source, self._relay_dest = (relay_a, relay_b) if a_sends else (relay_b, relay_a)
+
     async def _wait_out_flood(self, exc: tg_errors.FloodWaitError) -> None:
         """Tell subscribers about a FloodWait and sleep through it (wakes on cancel)."""
         self.progress.is_rate_limited = True
@@ -625,7 +618,7 @@ class TransferEngine(EventBroadcaster):
             try:
                 # After a FloodWait, continue below the last message that was read.
                 kwargs = {"offset_id": last_id} if last_id else read_kwargs
-                async for msg in source_client.iter_messages(cfg.source_chat_id, **kwargs):
+                async for msg in source_client.iter_messages(self._source_entity_a, **kwargs):
                     last_id = msg.id
                     if msg.action:
                         continue  # service message ("X joined the group")
@@ -697,7 +690,7 @@ class TransferEngine(EventBroadcaster):
                 try:
                     # min_id and max_id are exclusive bounds.
                     async for msg in source_client.iter_messages(
-                        self.config.source_chat_id, min_id=wanted[0] - 1, max_id=wanted[-1] + 1
+                        self._source_entity_a, min_id=wanted[0] - 1, max_id=wanted[-1] + 1
                     ):
                         if msg.id in self._window_ids:
                             self._window[msg.id] = msg
@@ -762,11 +755,13 @@ class TransferEngine(EventBroadcaster):
                 if mode == "forward":
                     await dest_client.forward_messages(dest_entity, msg_id, source_entity_b)
                 elif mode == "relay_forward":
-                    relay_result = await source_client.forward_messages(self._relay_a, msg_id, self._source_entity_a)
+                    relay_result = await source_client.forward_messages(
+                        self._relay_source, msg_id, self._source_entity_a
+                    )
                     # forward_messages returns a single Message for a single ID, not a list
                     relay_msg_id = relay_result.id if not isinstance(relay_result, list) else relay_result[0].id
                     self._pending_relay_ids.append(relay_msg_id)
-                    await dest_client.forward_messages(dest_entity, relay_msg_id, self._relay_b)
+                    await dest_client.forward_messages(dest_entity, relay_msg_id, self._relay_dest)
                 else:
                     await self._copy_message(dest_client, dest_entity, msg)
 

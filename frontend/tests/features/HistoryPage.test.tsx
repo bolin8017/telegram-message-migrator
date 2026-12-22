@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -116,5 +116,19 @@ describe('HistoryPage', () => {
 
     const card = (await screen.findByText('Nothing has been transferred yet.')).parentElement!;
     expect(within(card).getByRole('link', { name: 'Start a transfer' })).toHaveAttribute('href', '/dashboard');
+  });
+
+  it('reads the chat list again, once, for a chat created after it was read', async () => {
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const lists = [[chat(5, 'Old')], [chat(5, 'Old'), chat(-1009000, 'Club (new)')]];
+    vi.mocked(chatsApi.listChats).mockImplementation(async (account) => ({
+      chats: account === 'account_a' ? [chat(CLUB, 'Club')] : (lists.shift() ?? []),
+    }));
+
+    renderHistory([job('1', { updated_at: later }), job('2', { updated_at: later, dest_chat_id: -404 })]);
+
+    expect(await screen.findByText(/Club \(new\)/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/-404/)).toBeInTheDocument());
+    expect(vi.mocked(chatsApi.listChats).mock.calls.filter(([account]) => account === 'account_b')).toHaveLength(2);
   });
 });

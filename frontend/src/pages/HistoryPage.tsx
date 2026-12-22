@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
@@ -9,12 +10,33 @@ import { useChats } from '../hooks/useChats';
 import { useTransferStore } from '../stores/transferStore';
 import type { AccountKey, HistoryJob } from '../types/api';
 
+/** The account a job writes to. */
+function destinationAccount(job: HistoryJob): AccountKey {
+  return job.source_account === 'account_a' ? 'account_b' : 'account_a';
+}
+
 /** Names of chats by id, in the account they belong to. The server keeps ids only. */
-function useChatNames() {
+function useChatNames(jobs: HistoryJob[]) {
   const { t } = useTranslation();
-  const chats = { account_a: useChats('account_a').data, account_b: useChats('account_b').data };
+  const chats = { account_a: useChats('account_a'), account_b: useChats('account_b') };
+
+  // A chat that a job created after its account's list was read is not in that
+  // list. Read it again, once: the chat may also have been deleted since.
+  const readAgain = useRef(new Set<AccountKey>());
+  useEffect(() => {
+    for (const job of jobs) {
+      const account = destinationAccount(job);
+      const { data, dataUpdatedAt, refetch } = chats[account];
+      const isNew = Date.parse(job.updated_at) > dataUpdatedAt && job.dest_chat_id !== null;
+      if (data && isNew && !readAgain.current.has(account) && !data.some((chat) => chat.id === job.dest_chat_id)) {
+        readAgain.current.add(account);
+        void refetch();
+      }
+    }
+  });
+
   return (account: AccountKey, id: number) => {
-    const list = chats[account];
+    const list = chats[account].data;
     if (!list) return '…';
     const chat = list.find((candidate) => candidate.id === id);
     return chat ? chatTitle(chat, t) : t('history.unknownChat', { id });
@@ -24,7 +46,6 @@ function useChatNames() {
 export default function HistoryPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const nameOf = useChatNames();
   const showJob = useTransferStore((s) => s.showJob);
   const showBatch = useTransferStore((s) => s.showBatch);
   const reset = useTransferStore((s) => s.reset);
@@ -36,7 +57,9 @@ export default function HistoryPage() {
     getNextPageParam: (last) => (last.has_more ? last.page + 1 : undefined),
     staleTime: 0,
   });
-  const groups = groupJobs(data?.pages.flatMap((page) => page.jobs) ?? []);
+  const jobs = data?.pages.flatMap((page) => page.jobs) ?? [];
+  const nameOf = useChatNames(jobs);
+  const groups = groupJobs(jobs);
 
   const repeat = useMutation({
     mutationFn: (first: HistoryJob) => repeatTransfer(first.id, first.batch_id !== null),
@@ -51,7 +74,7 @@ export default function HistoryPage() {
   function destination(job: HistoryJob): string {
     if (job.target_type === 'saved_messages') return t('chats.savedMessages');
     if (job.dest_chat_id === null) return t('history.noDestination');
-    return nameOf(job.source_account === 'account_a' ? 'account_b' : 'account_a', job.dest_chat_id);
+    return nameOf(destinationAccount(job), job.dest_chat_id);
   }
 
   return (

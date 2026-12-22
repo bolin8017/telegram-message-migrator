@@ -26,7 +26,6 @@ interface DateRange {
   from: Date | undefined;
   to: Date | undefined;
 }
-const ANY_DATE: DateRange = { from: undefined, to: undefined };
 
 /** "2026-12-05", the value of a date input, for a day in local time. */
 function toDateInput(day: Date | undefined): string {
@@ -56,7 +55,7 @@ export default function TransferBuilder() {
   const [showOrigin, setShowOrigin] = useState(false);
   const [targetType, setTargetType] = useState<TargetType>('new_chat');
   const [targetChat, setTargetChat] = useState<ChatInfo | null>(null);
-  const [dateRange, setDateRange] = useState<DateRange>(ANY_DATE);
+  const [dateRange, setDateRange] = useState<DateRange>({ from: undefined, to: undefined });
   const [calendarMonth, setCalendarMonth] = useState(new Date());
   const [includeText, setIncludeText] = useState(true);
   const [includeMedia, setIncludeMedia] = useState(true);
@@ -73,20 +72,10 @@ export default function TransferBuilder() {
 
   const onlyChat = chats.length === 1 ? chats[0]! : null;
 
-  function selectChats(selected: ChatInfo[]) {
-    setChats(selected);
-    // The calendar shows the days of one chat; another chat starts without a range.
-    if (selected.length === 1 && selected[0]!.id !== onlyChat?.id) {
-      setDateRange(ANY_DATE);
-      setCalendarMonth(new Date());
-    }
-  }
-
   function swapAccounts() {
     setSourceAccount(targetAccount);
     setChats([]);
     setTargetChat(null);
-    setDateRange(ANY_DATE);
   }
 
   // ── How many messages, and how long they take ────
@@ -259,14 +248,14 @@ export default function TransferBuilder() {
             {chats.length > 0 && (
               <span className="text-sm text-base-content/70">
                 {t('builder.selected', { count: chats.length })}
-                <button type="button" className="btn btn-ghost btn-xs ml-1" onClick={() => selectChats([])}>
+                <button type="button" className="btn btn-ghost btn-xs ml-1" onClick={() => setChats([])}>
                   {t('builder.clear')}
                 </button>
               </span>
             )}
           </div>
           <div className="h-[26rem] lg:h-[36rem]">
-            <ChatPicker key={sourceAccount} account={sourceAccount} selected={chats} onChange={selectChats} multiple />
+            <ChatPicker key={sourceAccount} account={sourceAccount} selected={chats} onChange={setChats} multiple />
           </div>
         </section>
 

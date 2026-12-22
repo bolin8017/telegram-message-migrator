@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import TransferBuilder from '../../src/features/dashboard/TransferBuilder';
@@ -65,6 +65,21 @@ describe('TransferBuilder', () => {
       expect.objectContaining({ source_chat_id: 1, source_account: 'account_a', target_type: 'new_chat', mode: 'forward' }),
     );
     expect(useTransferStore.getState().batchId).toBeNull();
+  });
+
+  it('keeps a date range that was set before the chats were chosen', async () => {
+    vi.mocked(transferApi.createBatch).mockResolvedValue({ batch_id: 'batch-1' });
+    const user = await renderBuilder();
+    fireEvent.change(screen.getByLabelText('From', { selector: 'input[type=date]' }), {
+      target: { value: '2026-01-01' },
+    });
+
+    await user.click(screen.getByRole('checkbox', { name: /Family/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Club/ }));
+    await confirm(user);
+
+    await waitFor(() => expect(transferApi.createBatch).toHaveBeenCalledOnce());
+    expect(vi.mocked(transferApi.createBatch).mock.calls[0]![0].date_from).toBe(new Date(2026, 0, 1).toISOString());
   });
 
   it('can write author and date into copies, and only into copies', async () => {

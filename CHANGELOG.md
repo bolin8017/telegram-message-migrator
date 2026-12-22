@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 ### Added
 
 - A new transfer page. Any number of chats can be selected at once (all of them, or all groups, channels or private chats), and by default each arrives in a new chat of its own. The page adds up the messages of all selected chats and says how long the transfer takes; while it runs, it shows how every chat is doing and lets you skip one, leave out waiting ones or stop everything.
@@ -19,7 +21,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Copy mode can write the author and the original date into the first line of every message. Telegram itself gives every transferred message the date of the transfer.
 - Albums stay albums. Photos, videos and files that were sent as one album arrive as one album, in every mode; they used to arrive as separate messages. Each message of an album still waits its turn at the rate limiter and counts towards the daily cap.
 - Copy mode keeps replies: a copied message that answered another one answers its copy, also when the first message was copied by an earlier transfer. (Telegram does not keep replies on forwarded messages.)
-
 - For operators of a multi-user site: `OFFER_SITE_CREDENTIALS=true` lets visitors use the site's Telegram API credentials instead of getting their own. Off by default.
 
 ### Changed

@@ -453,18 +453,16 @@ async def get_dest_msg_id_for_route(
     return row[0] if row else None
 
 
-async def get_recent_sends(
-    db: aiosqlite.Connection, owner_user_id: int | None, since: datetime
-) -> tuple[int, datetime | None]:
-    """How many messages this owner's jobs transferred since *since*, and when the first of them was sent."""
+async def get_recent_sends(db: aiosqlite.Connection, owner_user_id: int | None, since: datetime) -> list[datetime]:
+    """When each message that this owner's jobs transferred since *since* was sent, oldest first."""
     cursor = await db.execute(
-        """SELECT COUNT(*), MIN(m.created_at) FROM messages m
+        """SELECT m.created_at FROM messages m
            JOIN transfers t ON m.transfer_id = t.id
-           WHERE t.owner_user_id IS ? AND m.status = 'done' AND m.created_at >= ?""",
+           WHERE t.owner_user_id IS ? AND m.status = 'done' AND m.created_at >= ?
+           ORDER BY m.created_at""",
         (owner_user_id, since.isoformat()),
     )
-    count, oldest = await cursor.fetchone()
-    return count, datetime.fromisoformat(oldest) if oldest else None
+    return [datetime.fromisoformat(row[0]) for row in await cursor.fetchall()]
 
 
 async def delete_transfers_of_owner(db: aiosqlite.Connection, owner_user_id: int) -> None:

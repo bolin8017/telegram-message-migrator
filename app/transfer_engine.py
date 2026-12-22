@@ -406,7 +406,7 @@ class TransferEngine(EventBroadcaster):
         """
         self._give_slot()
         while not self._cancelled and self.rate_limiter.check_daily_cap(needed):
-            wait = self.rate_limiter.seconds_until_daily_reset()
+            wait = self.rate_limiter.seconds_until_daily_room(needed)
             if self.progress.daily_cap_resume_at is None:
                 resume_at = datetime.fromtimestamp(time.time() + wait, UTC).isoformat(timespec="seconds")
                 self.progress.daily_cap_resume_at = resume_at
@@ -569,9 +569,8 @@ class TransferEngine(EventBroadcaster):
                 processed |= await get_done_msg_ids_for_route(db, *self._route)
                 # The daily count is kept in memory; after a restart the records are
                 # what remembers how much of today's allowance is used.
-                sent, first_at = await get_recent_sends(db, self._owner_user_id, datetime.now(UTC) - timedelta(days=1))
-                if first_at is not None:
-                    self.rate_limiter.restore_daily(sent, first_at.timestamp())
+                sent_at = await get_recent_sends(db, self._owner_user_id, datetime.now(UTC) - timedelta(days=1))
+                self.rate_limiter.restore_daily([moment.timestamp() for moment in sent_at])
             else:
                 processed = set()
 

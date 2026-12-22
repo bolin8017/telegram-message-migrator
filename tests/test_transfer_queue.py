@@ -141,7 +141,7 @@ async def test_the_pace_carries_over_from_one_chat_to_the_next():
         limiter_of_the_job = server.ctx.engine.rate_limiter
 
     assert limiter_of_the_job._batch_counter == 6
-    assert limiter_of_the_job._messages_today == 6
+    assert len(limiter_of_the_job._sent_at) == 6
 
 
 async def test_the_snapshot_shows_the_chat_in_hand():

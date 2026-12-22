@@ -8,18 +8,21 @@ from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 from telethon import errors as tg_errors
-from telethon.tl import types
+from telethon import utils
+from telethon.tl import functions, types
 
 from .config import get_settings
 from .database import (
     adopt_unrouted_transfers,
     create_transfer,
+    get_created_chat,
     get_db,
     get_dest_msg_id_for_route,
     get_done_msg_ids_for_route,
     get_processed_msg_ids,
     get_recent_sends,
     record_message,
+    set_transfer_destination,
     set_transfer_route,
     update_transfer_status,
 )
@@ -27,7 +30,7 @@ from .entities import ChatNotFoundError, has_shared_message_ids, resolve_chat
 from .error_strategies import LOGIN_ERRORS, Strategy, classify
 from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_messages, is_file
-from .models import TransferJobCreate, TransferProgress, TransferStatus
+from .models import TargetType, TransferJobCreate, TransferProgress, TransferStatus
 from .rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -54,6 +57,8 @@ _CONNECT_TIMEOUT = 10
 # Copy mode reads message objects again in id ranges of this many planned
 # messages, so at most this many are in memory at a time.
 _COPY_WINDOW = 200
+
+_TITLE_LIMIT = 128  # Telegram's limit for the name of a group or channel
 
 _ALBUM_LIMIT = 10  # Telegram's limit of photos, videos or files in one album
 
@@ -470,9 +475,10 @@ class TransferEngine(EventBroadcaster):
             await self._restore_connection()
 
             # Resolve target entity (must be resolved by dest_client)
-            if cfg.target_type.value == "saved_messages":
+            dest_entity = None  # a new chat is looked up or created further down
+            if cfg.target_type == TargetType.saved_messages:
                 dest_entity = await dest_client.get_me()
-            else:
+            elif cfg.target_type == TargetType.manual:
                 dest_entity = await resolve_chat(dest_client, cfg.target_chat_id)
 
             self._source_entity_a = await resolve_chat(source_client, cfg.source_chat_id)
@@ -499,12 +505,22 @@ class TransferEngine(EventBroadcaster):
                 if self._owner_user_id is None:
                     await adopt_unrouted_transfers(db, source_account, source_id, dest_id)
                 await set_transfer_route(db, self.job_id, source_id, dest_id)
+                dest_chat_id = cfg.target_chat_id
+                if cfg.target_type == TargetType.new_chat:
+                    dest_chat_id = await get_created_chat(
+                        db, source_id, cfg.source_chat_id, dest_id, self._owner_user_id
+                    )
+                    dest_entity = await self._created_chat(dest_client, dest_chat_id)
+                    if dest_entity is None:
+                        dest_chat_id = None
+                    else:
+                        await set_transfer_destination(db, self.job_id, dest_chat_id)
                 self._route = _Route(
                     source_id,
                     cfg.source_chat_id,
                     dest_id,
                     cfg.target_type.value,
-                    cfg.target_chat_id,
+                    dest_chat_id,
                     self._owner_user_id,
                 )
                 processed = await get_processed_msg_ids(db, self.job_id)
@@ -528,6 +544,10 @@ class TransferEngine(EventBroadcaster):
                 await update_transfer_status(db, self.job_id, "running", total_messages=self.progress.total_messages)
             await self._broadcast("progress", self.progress.model_dump())
             logger.info("Planned %d messages, starting transfer", len(plan))
+
+            # Only now: a chat with nothing to transfer leaves no empty group behind.
+            if dest_entity is None and len(plan):
+                dest_entity = await self._create_chat(db, dest_client)
 
             size_limit = (cfg.max_file_size_mb or 0) * 1024 * 1024
 
@@ -630,6 +650,54 @@ class TransferEngine(EventBroadcaster):
                 except Exception:
                     logger.error("Final db.commit() failed — message records may be lost", exc_info=True)
                 await db.close()
+
+    # ── Destination made for the job ──────────────────
+
+    @staticmethod
+    async def _created_chat(dest_client, chat_id: int | None):
+        """The chat an earlier job created, or None if there is none or the account is no longer in it."""
+        if chat_id is None:
+            return None
+        try:
+            entity = await resolve_chat(dest_client, chat_id)
+        except (ChatNotFoundError, tg_errors.ChannelPrivateError, tg_errors.ChannelInvalidError):
+            logger.info("The chat created by an earlier transfer is gone")
+            return None
+        return None if getattr(entity, "left", False) else entity
+
+    async def _create_chat(self, db, dest_client):
+        """Create a private chat in the destination account that matches the source chat.
+
+        A channel becomes a channel. Everything else becomes a supergroup:
+        unlike a basic group it has no size limit and can hold a long history.
+        """
+        source = self._source_entity_a
+        broadcast = isinstance(source, types.Channel) and bool(source.broadcast)
+        title = "Saved Messages" if getattr(source, "is_self", False) else utils.get_display_name(source)
+        request = functions.channels.CreateChannelRequest(
+            title=(title or "Telegram chat")[:_TITLE_LIMIT], about="", broadcast=broadcast, megagroup=not broadcast
+        )
+        while True:
+            # Like a message being sent: a cancel waits until the new chat is on
+            # record, or the next job would create another one.
+            self._in_transfer = True
+            try:
+                chat = (await dest_client(request)).chats[0]
+                if self._persist_checkpoints:
+                    chat_id = utils.get_peer_id(chat)
+                    await set_transfer_destination(db, self.job_id, chat_id)
+                    self._route = self._route._replace(dest_chat_id=chat_id)
+                return chat
+            except tg_errors.FloodWaitError as exc:
+                flood = exc
+            finally:
+                self._in_transfer = False
+            # Telegram limits how many chats an account may create; the wait can be hours.
+            self._give_slot()
+            await self._wait_out_flood(flood)
+            await self._take_slot()
+            if self._cancelled:
+                raise asyncio.CancelledError
 
     async def _use_relay_group(self) -> bool:
         """Get the relay group, creating it if needed. False if there is none to be had."""

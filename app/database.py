@@ -295,6 +295,31 @@ async def set_transfer_route(
     await db.commit()
 
 
+async def set_transfer_destination(db: aiosqlite.Connection, transfer_id: str, dest_chat_id: int) -> None:
+    """Record the chat a transfer writes to, once it is known."""
+    await db.execute("UPDATE transfers SET dest_chat_id = ? WHERE id = ?", (dest_chat_id, transfer_id))
+    await db.commit()
+
+
+async def get_created_chat(
+    db: aiosqlite.Connection,
+    source_account_id: int,
+    source_chat_id: int,
+    dest_account_id: int,
+    owner_user_id: int | None = None,
+) -> int | None:
+    """The chat an earlier job of this owner created in the destination account for this source chat."""
+    cursor = await db.execute(
+        """SELECT dest_chat_id FROM transfers
+           WHERE source_account_id = ? AND source_chat_id = ? AND dest_account_id = ? AND owner_user_id IS ?
+             AND target_type = 'new_chat' AND dest_chat_id IS NOT NULL
+           ORDER BY created_at DESC LIMIT 1""",
+        (source_account_id, source_chat_id, dest_account_id, owner_user_id),
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
+
+
 async def adopt_unrouted_transfers(
     db: aiosqlite.Connection, source_slot: str, source_account_id: int, dest_account_id: int
 ) -> None:

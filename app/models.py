@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 # ── Auth ──────────────────────────────────────────────
 
@@ -87,12 +87,13 @@ class TransferMode(StrEnum):
 class TargetType(StrEnum):
     saved_messages = "saved_messages"
     manual = "manual"
+    new_chat = "new_chat"  # a private group or channel made for the source chat (transfer jobs only)
 
 
 class LiveForwardStart(BaseModel):
     source_chat_id: int
     mode: TransferMode = TransferMode.forward
-    target_type: TargetType = TargetType.saved_messages
+    target_type: Literal[TargetType.saved_messages, TargetType.manual] = TargetType.saved_messages
     target_chat_id: int | None = None
     include_text: bool = True
     include_media: bool = True
@@ -115,6 +116,12 @@ class TransferJobCreate(BaseModel):
     # Keyword filters (comma-separated strings from form input)
     keyword_whitelist: str = ""  # only transfer if text contains ANY of these
     keyword_blacklist: str = ""  # skip if text contains ANY of these
+
+    @model_validator(mode="after")
+    def _new_chat_has_no_id_yet(self):
+        if self.target_type == TargetType.new_chat:
+            self.target_chat_id = None  # the engine creates or finds it
+        return self
 
 
 class TransferStatus(StrEnum):

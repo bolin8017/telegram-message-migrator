@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - A new transfer page. Any number of chats can be selected at once (all of them, or all groups, channels or private chats), and by default each arrives in a new chat of its own. The page adds up the messages of all selected chats and says how long the transfer takes; while it runs, it shows how every chat is doing and lets you skip one, leave out waiting ones or stop everything.
+- A new landing page in both languages. It shows what the tool does with a demonstration to try out, says who does not need it (Telegram can change the number of an account by itself), what cannot be brought along, and how long a transfer takes.
 - Login by QR code: scan it with a phone on which the account is already logged in, instead of waiting for a code. Accounts with a two-step verification password are asked for it afterwards.
 - The interface is available in Traditional Chinese. The browser's language decides, and a selector in the navigation changes it.
 - The setup page explains what the API credentials are for and what to do when my.telegram.org only answers "ERROR".
@@ -20,11 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Visitors of the landing page load only that page; the application follows when it is opened.
 - The tool's own relay group no longer appears in the list of chats to transfer.
 - Copy mode no longer downloads and re-uploads files that Telegram already has. The destination account sends them again by reference, taken from the source chat if it can see it, else from the relay group. Voice messages, round videos and stickers stay what they are, and the 2 GB upload limit no longer applies to them. Files are still downloaded and uploaded when the source chat protects its content; they, too, now keep their kind. The pace per message is unchanged.
 
 ### Fixed
 
+- The landing page linked to a repository that does not exist, promised files up to 4 GB, and gave self-hosting steps that did not lead to a running app.
 - Without a date range, the number of messages and the time a transfer takes were never shown: the count always came out as 0.
 - The list of chats ended after the 50 most recent ones, and the list of destinations after 100. All chats are listed now, searching and sorting covers all of them, and channels the destination account cannot post in are not offered as a destination.
 - A lost connection no longer costs messages or the job. Telethon gives up reconnecting after three attempts, after which every message failed; a job now waits for the connection, for as long as it takes, and says so on the progress page.

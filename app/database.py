@@ -559,22 +559,62 @@ async def reopen_interrupted_transfers(db: aiosqlite.Connection, transfer_ids: l
     await db.commit()
 
 
-async def get_transfer_history(db: aiosqlite.Connection, limit: int = 50, offset: int = 0) -> list[dict]:
+async def get_transfer_history(
+    db: aiosqlite.Connection, owner_user_id: int | None, limit: int = 50, offset: int = 0
+) -> list[dict]:
+    """The owner's jobs, newest first; the chats of one queue stay together, in their order."""
     cursor = await db.execute(
-        """SELECT id, source_chat_id, dest_chat_id, mode, target_type,
+        """SELECT id, source_chat_id, dest_chat_id, mode, target_type, batch_id,
+                  COALESCE(json_extract(config_json, '$.source_account'), 'account_a') AS source_account,
                   status, total_messages, transferred_count, failed_count, skipped_count,
                   created_at, updated_at
-           FROM transfers ORDER BY created_at DESC LIMIT ? OFFSET ?""",
-        (limit, offset),
+           FROM transfers WHERE owner_user_id IS ?
+           ORDER BY created_at DESC, batch_id, batch_position LIMIT ? OFFSET ?""",
+        (owner_user_id, limit, offset),
     )
     rows = await cursor.fetchall()
     return [dict(row) for row in rows]
 
 
-async def get_transfer_count(db: aiosqlite.Connection) -> int:
-    cursor = await db.execute("SELECT COUNT(*) FROM transfers")
+async def get_transfer_count(db: aiosqlite.Connection, owner_user_id: int | None) -> int:
+    cursor = await db.execute("SELECT COUNT(*) FROM transfers WHERE owner_user_id IS ?", (owner_user_id,))
     row = await cursor.fetchone()
     return row[0] if row else 0
+
+
+async def get_transfer_settings(
+    db: aiosqlite.Connection, transfer_id: str, owner_user_id: int | None, *, whole_batch: bool = False
+) -> list[dict]:
+    """What is needed to run a job of this owner again, or (*whole_batch*) every job of its queue, in order.
+
+    Empty if the owner has no such job.
+    """
+    cursor = await db.execute(
+        """SELECT id, source_chat_id, config_json, source_account_id, dest_account_id, batch_id FROM transfers
+           WHERE id = ? AND owner_user_id IS ?""",
+        (transfer_id, owner_user_id),
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return []
+    if not whole_batch or row["batch_id"] is None:
+        return [dict(row)]
+    cursor = await db.execute(
+        """SELECT id, source_chat_id, config_json, source_account_id, dest_account_id, batch_id FROM transfers
+           WHERE batch_id = ? AND owner_user_id IS ? ORDER BY batch_position""",
+        (row["batch_id"], owner_user_id),
+    )
+    return [dict(row) for row in await cursor.fetchall()]
+
+
+async def get_unsent_messages(db: aiosqlite.Connection, transfer_id: str, limit: int) -> list[dict]:
+    """Messages a job tried to send and could not, with the reason. The caller checks who owns the job."""
+    cursor = await db.execute(
+        """SELECT source_msg_id, status, error FROM messages
+           WHERE transfer_id = ? AND status != 'done' ORDER BY source_msg_id LIMIT ?""",
+        (transfer_id, limit),
+    )
+    return [dict(row) for row in await cursor.fetchall()]
 
 
 # ---------------------------------------------------------------------------

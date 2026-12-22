@@ -153,6 +153,16 @@ async def list_chats(
     return ChatListResponse(chats=chats, has_more=has_more)
 
 
+@router.get("/{account}/titles")
+async def chat_titles(request: Request, account: AccountKey) -> dict[int, str]:
+    """The title of every chat of the account by id. Job records hold ids only, so the history needs it."""
+    sm = await resolve_session_manager(request)
+    client = sm.get_client(account)
+    if not await sm.is_authorized(account):
+        raise HTTPException(status_code=401, detail="Not logged in.")
+    return {dialog.id: _dialog_to_chat(dialog).title async for dialog in client.iter_dialogs()}
+
+
 @router.get("/{account}/{chat_id}/messages", response_model=MessageListResponse)
 async def list_messages(
     request: Request,

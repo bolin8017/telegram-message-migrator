@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Live forwarding sends new messages one after another, in the order they arrive.
 - Visitors of the landing page load only that page; the application follows when it is opened.
 - The tool's own relay group no longer appears in the list of chats to transfer.
 - Copy mode no longer downloads and re-uploads files that Telegram already has. The destination account sends them again by reference, taken from the source chat if it can see it, else from the relay group. Voice messages, round videos and stickers stay what they are, and the 2 GB upload limit no longer applies to them. Files are still downloaded and uploaded when the source chat protects its content; they, too, now keep their kind. The pace per message is unchanged.

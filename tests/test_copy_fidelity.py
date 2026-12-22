@@ -276,6 +276,17 @@ async def test_a_relay_group_that_is_not_to_be_had_is_asked_for_once():
     assert accounts.session_manager.ensure_relay_group.await_count == 1
 
 
+async def test_a_relay_group_refused_for_the_moment_is_asked_for_again():
+    accounts = FakeAccounts([_downloadable(message(i, media=_photo())) for i in (1, 2, 3)], dest_sees_source=False)
+    passing = errors.FloodWaitError(request=None, capture=30)
+    accounts.session_manager.ensure_relay_group = AsyncMock(side_effect=[passing, ("relay-as-a", "relay-as-b")])
+
+    run = await run_transfer(accounts.messages, accounts, mode="copy")
+
+    sent = [call.args[1] for call in run.accounts.dest.send_file.call_args_list]
+    assert sent == ["/tmp/photo.jpg", *(relayed.media for relayed in accounts.relay_messages)]
+
+
 async def test_file_that_cannot_be_downloaded_is_skipped_not_fatal():
     accounts = FakeAccounts([_downloadable(message(1, media=_photo()), None), message(2, "after")], protected=True)
 

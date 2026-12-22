@@ -797,7 +797,7 @@ class TransferEngine(EventBroadcaster):
         return None
 
     async def _use_relay_group(self) -> bool:
-        """Get the relay group, creating it if needed. False if this job has to do without one."""
+        """Get the relay group, creating it if needed. False if there is none to be had (now)."""
         if self._relay_source is not None:
             return True
         if self._no_relay_group:
@@ -809,9 +809,10 @@ class TransferEngine(EventBroadcaster):
             except Exception as exc:
                 if isinstance(exc, OSError) and await self._restore_connection():
                     continue
-                # Not asked for again: a copy job needs it for every file.
-                logger.warning("Relay group unavailable for this job", exc_info=True)
-                self._no_relay_group = True
+                logger.warning("Relay group unavailable", exc_info=True)
+                # A copy job needs the group for every file. It asks again only if
+                # the reason may pass.
+                self._no_relay_group = classify(exc)[0] == Strategy.fail
                 return False
         # Access hashes differ per account: each side must use its own view.
         a_sends = self.config.source_account == "account_a"
@@ -987,6 +988,8 @@ class TransferEngine(EventBroadcaster):
                 return await self._read_range(source_client, self._source_entity_a, first_id, last_id)
             except tg_errors.FloodWaitError as exc:
                 await self._wait_out_flood(exc)
+                if self._cancelled:
+                    raise asyncio.CancelledError
             except OSError:
                 if not await self._restore_connection():
                     raise

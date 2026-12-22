@@ -569,13 +569,13 @@ async def get_transfer_history(
     """The owner's jobs, newest first; the chats of one queue stay together, in their order.
 
     A job writes its counters when it ends. One that is running or was cut
-    short is counted from its message records.
+    short has only its message records to count. A finished one has skipped
+    more messages than it has records of: those its filters left out.
     """
     counts = ", ".join(
-        f"""CASE WHEN status IN ('completed', 'failed', 'cancelled') THEN {status}_count
-            ELSE (SELECT COUNT(*) FROM messages m WHERE m.transfer_id = transfers.id AND m.status = '{recorded_as}')
-            END AS {status}_count"""
-        for status, recorded_as in (("transferred", "done"), ("failed", "failed"), ("skipped", "skipped"))
+        f"""MAX({outcome}_count, (SELECT COUNT(*) FROM messages m
+            WHERE m.transfer_id = transfers.id AND m.status = '{recorded_as}')) AS {outcome}_count"""
+        for outcome, recorded_as in (("transferred", "done"), ("failed", "failed"), ("skipped", "skipped"))
     )
     cursor = await db.execute(
         # The inserted text is made of the constants above.

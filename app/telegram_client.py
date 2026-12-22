@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from weakref import WeakKeyDictionary
 
 from telethon import TelegramClient, errors, utils
 from telethon.sessions import SQLiteSession
@@ -25,6 +26,9 @@ def opposite_account(account: AccountKey) -> AccountKey:
     return "account_b" if account == "account_a" else "account_a"
 
 
+_connecting: WeakKeyDictionary[TelegramClient, asyncio.Task] = WeakKeyDictionary()
+
+
 async def connect(client: TelegramClient) -> None:
     """Connect a client, or leave it disconnected.
 
@@ -32,10 +36,22 @@ async def connect(client: TelegramClient) -> None:
     after the first leaves a client that says it is connected but never gets
     an update, and that connect() does not repair.
 
+    Jobs, live forwarding and requests share a client, so they share the
+    attempt too: a caller that gives up waiting does not end it for the others.
+
     Raises:
         OSError: Telegram could not be reached (includes TimeoutError).
         RPCError: Telegram answered with an error.
     """
+    attempt = _connecting.get(client)
+    if attempt is None or attempt.done():
+        attempt = _connecting[client] = asyncio.create_task(_connect(client))
+        # Nobody may be waiting any more when it fails.
+        attempt.add_done_callback(lambda task: task.cancelled() or task.exception())
+    await asyncio.shield(attempt)
+
+
+async def _connect(client: TelegramClient) -> None:
     try:
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
     except BaseException:

@@ -103,6 +103,12 @@ def _account(*, attempts_that_fail: int = 0) -> MagicMock:
     client.disconnect = AsyncMock()
     client.catch_up = AsyncMock()
     client.get_me = AsyncMock(return_value="me")
+
+    def register(handler):
+        client.handler = handler
+        return handler
+
+    client.on = MagicMock(return_value=register)
     return client
 
 
@@ -173,6 +179,73 @@ async def test_an_account_that_was_logged_out_ends_forwarding_with_a_reason(runn
 
     assert events[0] == ("live_error", {"error": "Auth key expired — re-login required", "fatal": True})
     assert events[1][0] == "live_stopped"
+
+
+async def test_a_destination_that_stays_away_does_not_keep_the_source_offline(running):
+    _forwarder, source, dest = running
+    dest.connect.side_effect = ConnectionError("data centre unreachable")
+    source.online = dest.online = False
+
+    await _wait_until(lambda: source.catch_up.await_count)
+
+    assert source.online and not dest.online
+
+
+async def test_messages_that_wait_their_turn_survive_a_disconnect(running):
+    """Telethon cancels the event handlers of a client that is disconnected."""
+    forwarder, source, _dest = running
+    sent, go_on = [], asyncio.Event()
+
+    async def send(dest_client, msg):
+        await go_on.wait()
+        sent.append(msg.id)
+
+    forwarder._send = send
+    handlers = [asyncio.create_task(source.handler(_event(msg_id))) for msg_id in (1, 2, 3)]
+    await asyncio.sleep(0.01)
+    for handler in handlers:
+        handler.cancel()
+    go_on.set()
+
+    await _wait_until(lambda: forwarder.stats["forwarded"] == 3)
+    assert sent == [1, 2, 3]
+
+
+async def test_a_message_that_breaks_this_program_does_not_hold_back_the_next(running):
+    forwarder, source, _dest = running
+    handled = []
+
+    async def handle(event, dest_client):
+        if event.message.id == 1:
+            raise RuntimeError("a bug")
+        handled.append(event.message.id)
+
+    forwarder._handle_message = handle
+    for msg_id in (1, 2):
+        await source.handler(_event(msg_id))
+
+    await _wait_until(lambda: handled == [2])
+    assert forwarder.stats["failed"] == 1
+
+
+async def test_messages_that_wait_their_turn_are_dropped_when_forwarding_stops(running):
+    forwarder, source, _dest = running
+    sent, go_on = [], asyncio.Event()
+
+    async def send(dest_client, msg):
+        await go_on.wait()
+        sent.append(msg.id)
+
+    forwarder._send = send
+    for msg_id in (1, 2):
+        await source.handler(_event(msg_id))
+    await asyncio.sleep(0.01)
+
+    await forwarder.stop()
+    go_on.set()
+    await asyncio.wait_for(forwarder._forward_task, timeout=1)
+
+    assert sent == [1]
 
 
 async def test_nothing_is_connected_while_the_connection_holds(running):

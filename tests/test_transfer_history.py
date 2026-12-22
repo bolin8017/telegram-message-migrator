@@ -96,10 +96,13 @@ async def test_a_transfer_cut_short_by_a_restart_shows_what_it_did():
         cookie = server.cookie
 
     async with Server(application, _accounts(), cookie) as server:
-        [job] = (await _history(server))["jobs"]
+        [interrupted] = (await _history(server))["jobs"]
+        await server.http.post(f"/api/transfer/interrupted/{interrupted['id']}/discard")
+        [discarded] = (await _history(server))["jobs"]
 
-    assert job["status"] == "interrupted"
-    assert (job["total_messages"], job["transferred_count"], job["skipped_count"]) == (3, 1, 1)
+    for job, status in ((interrupted, "interrupted"), (discarded, "cancelled")):
+        assert job["status"] == status
+        assert (job["total_messages"], job["transferred_count"], job["skipped_count"]) == (3, 1, 1)
 
 
 async def test_messages_that_could_not_be_sent_are_listed_with_the_reason():

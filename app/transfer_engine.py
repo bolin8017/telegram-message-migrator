@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sqlite3
 import time
 import uuid
 from array import array
@@ -207,10 +208,11 @@ class TransferEngine(EventBroadcaster):
         self.rate_limiter = RateLimiter()
 
         # The last job ended because of something about an account, not about its chat.
-        self.account_error = False
+        self.account_error = False  # the job failed because an account no longer works
+        self.crashed = False  # the job failed because of this server, not of Telegram
 
         self._task: asyncio.Task | None = None
-        self._starting = False  # start() is at work; the task does not exist yet
+        self._starting = asyncio.Lock()  # held while start() is at work: the task does not exist yet
         self._pause_event = asyncio.Event()
         self._pause_event.set()  # not paused initially
         self._cancelled = False
@@ -273,10 +275,12 @@ class TransferEngine(EventBroadcaster):
     @property
     def is_running(self) -> bool:
         """True from the start of a job until its task has finished."""
-        return self._starting or (self._task is not None and not self._task.done())
+        return self._starting.locked() or (self._task is not None and not self._task.done())
 
     async def wait(self) -> None:
         """Wait until the job has ended, however it ends."""
+        async with self._starting:
+            pass  # a job that is only being started has no task to wait for yet
         if self._task is not None:
             await asyncio.wait({self._task})
 
@@ -297,17 +301,15 @@ class TransferEngine(EventBroadcaster):
         # Guard against concurrent jobs
         if self.is_running:
             raise RuntimeError("A transfer is already in progress")
-        self._starting = True
-        try:
+        async with self._starting:
             return await self._start(config, owner_user_id, job_id, keep_pace)
-        finally:
-            self._starting = False
 
     async def _start(
         self, config: TransferJobCreate, owner_user_id: int | None, job_id: str | None, keep_pace: bool
     ) -> str:
         self.job_id = job_id or uuid.uuid4().hex
         self.account_error = False
+        self.crashed = False
         self._owner_user_id = owner_user_id
         self.config = config
         self.status = TransferStatus.pending
@@ -453,6 +455,14 @@ class TransferEngine(EventBroadcaster):
             finally:
                 if db:
                     await db.close()
+        except Exception:
+            # Outside what _run_inner() handles: the database, most likely. Without
+            # this the job would look as if it were running forever.
+            logger.exception("Job %s ended with an unexpected error", self.job_id)
+            self.crashed = True
+            self.status = TransferStatus.failed
+            self.progress.last_error = "Unexpected error"
+            await self._broadcast("job_failed", self._summary())
         finally:
             self._give_slot()
 
@@ -691,6 +701,7 @@ class TransferEngine(EventBroadcaster):
             _strategy, reason = classify(e)
             self.progress.last_error = reason
             self.account_error = isinstance(e, ACCOUNT_ERRORS)
+            self.crashed = isinstance(e, sqlite3.Error)  # what is sent cannot be recorded
             await self._finish(db, "failed")
         finally:
             # Final relay cleanup

@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Login by QR code: scan it with a phone on which the account is already logged in, instead of waiting for a code. Accounts with a two-step verification password are asked for it afterwards.
 - The interface is available in Traditional Chinese. The browser's language decides, and a selector in the navigation changes it.
 - The setup page explains what the API credentials are for and what to do when my.telegram.org only answers "ERROR".
-- Several chats can be transferred as one piece of work: they run one after another at one pace, a chat that fails does not stop the ones after it, and chats that are still waiting can be taken out. After a server restart, Continue picks up the whole list where it stopped. If an account stops working, the remaining chats are kept for later instead of failing one by one.
+- Several chats can be transferred as one piece of work: they run one after another at one pace, a chat that fails does not stop the ones after it, and chats that are still waiting can be taken out. After a server restart, Continue picks up the whole list where it stopped. If an account stops working, the chat in hand and the remaining ones are kept for later instead of failing one by one.
 - A history page, on hosted instances too (for one's own transfers only): what was transferred, which messages could not be and why, and an export of the message log. Any earlier transfer (or list of chats) can be run again with one click; it sends only what is new or failed before.
 - A transfer can create its own destination: a private group (or, for a channel, a channel) in the destination account, named after the source chat. A later transfer of the same chat goes on in the same place, and a chat with nothing to transfer creates nothing.
 - Copy mode can write the author and the original date into the first line of every message. Telegram itself gives every transferred message the date of the transfer.
@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The history showed 0 transferred messages for a transfer that a restart had cut short.
 - After a long connection outage, files copied from a chat with protected content could fail because the messages read before it were out of date. They are read again.
 - A connection lost while a job was creating its destination chat ended the job, or left it with two chats. The job waits for the connection and looks for the chat first.
 - An error from Telegram while reconnecting ended a job, and ended live forwarding without saying so. Both try again, and give the reason if the account was logged out.

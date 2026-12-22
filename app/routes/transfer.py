@@ -437,7 +437,7 @@ async def estimate_count(
     except (TimeoutError, OSError, tg_errors.RPCError) as e:
         logger.warning("Failed to get messages for chat %d: %s", source_chat_id, e)
         return {"count": 0, "error": "Failed to access chat"}
-    total = total_obj.total if total_obj else 0
+    total = total_obj.total or 0  # the list itself is empty: limit=0
 
     dt_from, dt_to = _as_utc(date_from), _as_utc(date_to)
     if dt_from is None and dt_to is None:

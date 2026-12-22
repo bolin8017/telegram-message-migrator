@@ -204,7 +204,7 @@ async def chat_date_range(request: Request, account: AccountKey, chat_id: int, t
 
     # Total count (1 RPC, returns .total without fetching messages)
     total_obj = await client.get_messages(chat, limit=0)
-    total = total_obj.total if total_obj else 0
+    total = total_obj.total or 0  # the list itself is empty: limit=0
 
     # Latest message (1 RPC)
     latest = None

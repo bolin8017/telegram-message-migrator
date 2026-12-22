@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Albums stay albums. Photos, videos and files that were sent as one album arrive as one album, in every mode; they used to arrive as separate messages. Each message of an album still waits its turn at the rate limiter and counts towards the daily cap.
 - Copy mode keeps replies: a copied message that answered another one answers its copy, also when the first message was copied by an earlier transfer. (Telegram does not keep replies on forwarded messages.)
 
+- For operators of a multi-user site: `OFFER_SITE_CREDENTIALS=true` lets visitors use the site's Telegram API credentials instead of getting their own. Off by default.
+
 ### Changed
 
 - Visitors of the landing page load only that page; the application follows when it is opened.

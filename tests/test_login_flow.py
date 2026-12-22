@@ -563,3 +563,81 @@ async def test_a_qr_login_needs_a_session(multi_app, telegram):
 
     assert offered.status_code == 401
     assert telegram == []
+
+
+# ── The site's own API credentials ────────────────────────────────────
+
+
+@pytest.fixture
+def site_offers_credentials(monkeypatch, multi_app):
+    monkeypatch.setenv("OFFER_SITE_CREDENTIALS", "true")
+    monkeypatch.setenv("TELEGRAM_API_ID", "777")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "hash-of-the-site")
+    monkeypatch.setattr("app.config._settings", None)  # read them again
+
+
+async def test_a_visitor_can_log_in_with_the_credentials_of_the_site(site_offers_credentials, multi_app, telegram):
+    async with _http(multi_app) as http:
+        mode = await http.get("/api/setup/mode")
+        accepted = await http.post("/api/setup/site-credentials")
+        await http.post("/api/auth/send-code/account_a", json={"phone": PHONE})
+
+    assert mode.json() == {"single_user_mode": False, "site_credentials": True}
+    assert accepted.status_code == 200
+    assert "hash-of-the-site" not in mode.text + accepted.text
+    assert telegram[0][0] == 777
+
+
+async def test_a_session_with_the_sites_credentials_survives_a_restart(site_offers_credentials, multi_app, telegram):
+    from app.user_context import _contexts
+
+    async with _http(multi_app) as http:
+        await http.post("/api/setup/site-credentials")
+        await http.post("/api/auth/send-code/account_a", json={"phone": PHONE})
+        await http.post("/api/auth/submit-code/account_a", json={"code": "12345"})
+        _contexts.clear()
+        before = len(telegram)
+
+        await http.get("/api/auth/status")
+
+    assert [api_id for api_id, _account, _client in telegram[before:]] == [777]
+
+
+async def test_the_sites_hash_is_not_copied_into_the_sessions(site_offers_credentials, multi_app, telegram):
+    from app.crypto import decrypt, derive_key
+
+    async with _http(multi_app) as http:
+        await http.post("/api/setup/site-credentials")
+
+    async with aiosqlite.connect(multi_app.state.db_path) as db:
+        cursor = await db.execute("SELECT encrypted_credentials, key_id FROM user_sessions")
+        blob, key_id = await cursor.fetchone()
+    assert decrypt(blob, derive_key(TEST_SERVER_SECRET, key_id)) == b'{"site": true}'
+
+
+async def test_the_sites_credentials_are_not_offered_by_default(site_offers_credentials, multi_app, monkeypatch):
+    monkeypatch.delenv("OFFER_SITE_CREDENTIALS")
+    async with _http(multi_app) as http:
+        mode = await http.get("/api/setup/mode")
+        refused = await http.post("/api/setup/site-credentials")
+
+    assert mode.json()["site_credentials"] is False
+    assert refused.status_code == 404
+    assert http.cookies.get("session_id") is None
+
+
+def test_offering_credentials_the_site_does_not_have_is_a_configuration_error(monkeypatch, capsys):
+    from app.config import Settings, validate_settings_for_mode
+
+    settings = Settings(
+        _env_file=None,
+        single_user_mode=False,
+        server_secret=TEST_SERVER_SECRET,
+        offer_site_credentials=True,
+        telegram_api_id=None,
+        telegram_api_hash=None,
+    )
+    with pytest.raises(SystemExit):
+        validate_settings_for_mode(settings)
+
+    assert "OFFER_SITE_CREDENTIALS" in capsys.readouterr().err

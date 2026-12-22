@@ -40,7 +40,7 @@ SINGLE_USER_MODE=false
 SERVER_SECRET=<generate with: python -c "import secrets; print(secrets.token_urlsafe(32))">
 ```
 
-Each user provides their own Telegram API credentials and logs in independently. Sessions are encrypted with AES-256-GCM using per-user keys derived via HKDF.
+Each user provides their own Telegram API credentials and logs in independently. With `OFFER_SITE_CREDENTIALS=true` they can use the site's (`TELEGRAM_API_ID` / `TELEGRAM_API_HASH`) instead; what they do then counts against yours. Sessions are encrypted with AES-256-GCM using per-user keys derived via HKDF.
 
 ## Production Deployment
 

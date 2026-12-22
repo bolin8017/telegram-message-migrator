@@ -90,6 +90,7 @@
   "Account A not connected": "帳號 A 尚未連線",
   "The login could not be saved. Please try again.": "無法儲存登入資料，請再試一次。",
   "Cannot connect to Telegram. Please try again.": "無法連上 Telegram，請再試一次。",
+  "This site does not offer its own API credentials": "這個網站沒有提供自己的 API 憑證",
   "Telegram did not start the login. Please try again.": "Telegram 沒有接受這次登入，請再試一次。",
   "No login in progress. Please start again.": "目前沒有進行中的登入，請重新開始。",
   "The QR code was not scanned in time. Please try again.": "QR code 太久沒有掃描，請再試一次。",

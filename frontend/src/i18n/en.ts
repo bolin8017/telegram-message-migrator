@@ -134,6 +134,9 @@ const en = {
   credentials: {
     title: 'API Credentials',
     subtitle: 'You need a Telegram API ID and Hash to connect your accounts.',
+    siteText: 'You can use the credentials of this site. There is nothing to apply for.',
+    useSite: 'Go on without my own',
+    orOwn: 'Or use your own, as described below. Then you do not share Telegram’s limits with other visitors.',
     whyTitle: 'Why is this needed?',
     why: 'Every program that talks to Telegram identifies itself with a key. With your own key, this site works under your name and your limits only. The key gives no access to your account by itself, and it is stored encrypted.',
     howTitle: 'How to get your credentials',

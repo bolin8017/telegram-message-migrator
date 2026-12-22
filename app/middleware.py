@@ -319,6 +319,8 @@ async def _rebuild_user_context(token: str, request: Request) -> UserContext | N
 
                 creds_json = decrypt(row["encrypted_credentials"], key)
                 creds = json.loads(creds_json)
+                if creds.get("site"):
+                    creds = {"api_id": settings.telegram_api_id, "api_hash": settings.telegram_api_hash}
                 api_id = creds.get("api_id", 0)
                 api_hash = creds.get("api_hash", "")
             except (CryptoError, json.JSONDecodeError) as exc:

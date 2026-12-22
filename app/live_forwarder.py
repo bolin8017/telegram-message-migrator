@@ -45,6 +45,8 @@ class LiveForwarder(EventBroadcaster):
         self._relay_a = None
         self._relay_b = None
         self._pending_relay_ids: list[int] = []
+        self._incoming: asyncio.Queue = asyncio.Queue()  # events not forwarded yet; None ends the task
+        self._forward_task: asyncio.Task | None = None
         self._stopped = asyncio.Event()  # set by stop(); wakes handlers waiting out a FloodWait
         self._connection_task: asyncio.Task | None = None
 
@@ -103,15 +105,18 @@ class LiveForwarder(EventBroadcaster):
                     effective_mode = "copy"
         self.mode = effective_mode
 
+        incoming = self._incoming = asyncio.Queue()
+
         # Register Telethon event handler
         @source_client.on(events.NewMessage(chats=source_chat_id))
         async def on_new_message(event):
-            await self._handle_message(event, dest_client)
+            incoming.put_nowait(event)
 
         self._handler = on_new_message
         self._stopped.clear()
         self.active = True
         self._connection_task = asyncio.create_task(self._keep_connected(source_client, dest_client))
+        self._forward_task = asyncio.create_task(self._forward_incoming(incoming, dest_client))
         logger.info("Live forwarder started: chat %d → %s mode", source_chat_id, self.mode)
         self._broadcast_sync("live_started", {"source_chat_id": source_chat_id, "mode": self.mode})
 
@@ -122,6 +127,10 @@ class LiveForwarder(EventBroadcaster):
         if self._handler:
             source_client.remove_event_handler(self._handler)
             self._handler = None
+        # The message in hand is finished, those behind it are dropped.
+        while not self._incoming.empty():
+            self._incoming.get_nowait()
+        self._incoming.put_nowait(None)
         # Final relay cleanup
         if self._pending_relay_ids and self._session_manager:
             try:
@@ -149,23 +158,41 @@ class LiveForwarder(EventBroadcaster):
             await self._sleep(_CONNECTION_CHECK_INTERVAL)
             if not self.active:
                 return
+            for client in (dest_client, source_client):
+                try:
+                    if not client.is_connected():
+                        behind = behind or client is source_client
+                        await connect(client)
+                        logger.info("Live forwarder: connection to Telegram restored")
+                    if behind and client is source_client:
+                        await client.catch_up()  # asks for the messages missed meanwhile
+                        behind = False
+                except (OSError, tg_errors.RPCError) as exc:
+                    strategy, reason = classify(exc)
+                    logger.warning("Live forwarder: still no connection to Telegram (%s)", exc)
+                    if strategy == Strategy.fail:  # logged out, for example: trying again does not help
+                        self._broadcast_sync("live_error", {"error": reason, "fatal": True})
+                        await self.stop()
+                        return
+
+    async def _forward_incoming(self, incoming: asyncio.Queue, dest_client) -> None:
+        """Forward the messages in *incoming* one after another, until None is in it.
+
+        Not in the event handler itself: Telethon cancels handlers that are
+        still at work when a client is disconnected, and with them the
+        messages that wait for the rate limiter.
+        """
+        while (event := await incoming.get()) is not None:
             try:
-                for client in (dest_client, source_client):
-                    if client.is_connected():
-                        continue
-                    behind = behind or client is source_client
-                    await connect(client)
-                    logger.info("Live forwarder: connection to Telegram restored")
-                if behind:
-                    await source_client.catch_up()  # asks for the messages missed meanwhile
-                    behind = False
-            except (OSError, tg_errors.RPCError) as exc:
-                strategy, reason = classify(exc)
-                logger.warning("Live forwarder: still no connection to Telegram (%s)", exc)
-                if strategy == Strategy.fail:  # logged out, for example: trying again does not help
-                    self._broadcast_sync("live_error", {"error": reason, "fatal": True})
-                    await self.stop()
-                    return
+                await self._handle_message(event, dest_client)
+            except Exception:
+                # Errors of Telegram are dealt with there. This one must not
+                # keep the messages after it from being forwarded.
+                logger.exception("Live forward msg %d: unexpected error", event.message.id)
+                self.stats["failed"] += 1
+                self._broadcast_sync(
+                    "live_error", {"message_id": event.message.id, "error": "Unexpected error", "fatal": False}
+                )
 
     async def _handle_message(self, event, dest_client) -> None:
         msg = event.message

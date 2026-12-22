@@ -90,3 +90,24 @@ async def test_a_connection_that_fails_half_way_is_closed():
         await connect(client)
 
     client.disconnect.assert_awaited_once()
+
+
+async def test_a_caller_that_gives_up_does_not_end_the_attempt_of_the_others():
+    """A job and a page that asks for its status connect the same client at the same time."""
+    import asyncio
+
+    from app.telegram_client import connect
+
+    connected = asyncio.Event()
+    client = MagicMock()
+    client.connect = AsyncMock(side_effect=connected.wait)
+    client.disconnect = AsyncMock()
+
+    job = asyncio.create_task(connect(client))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(connect(client), timeout=0.01)
+    connected.set()
+    await asyncio.wait_for(job, timeout=1)
+
+    assert client.connect.await_count == 1
+    client.disconnect.assert_not_awaited()

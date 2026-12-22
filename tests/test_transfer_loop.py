@@ -770,6 +770,31 @@ async def test_files_are_asked_for_again_when_their_references_may_have_expired(
     assert run.engine.progress.failed_count == 0
 
 
+async def test_cancelling_while_files_are_asked_for_again_ends_the_job(quick_reconnects):
+    """Telethon refuses requests during a FloodWait without yielding; a loop around that would block the server."""
+    accounts = FakeAccounts([_with_file(1)], protected=True)
+    accounts.messages[0].download_media = AsyncMock(side_effect=errors.FileReferenceExpiredError(request=None))
+    read = accounts.source.iter_messages
+    refused = []
+
+    async def limited(chat, **kwargs):
+        if accounts.messages[0].download_media.await_count:
+            refused.append(1)
+            assert len(refused) < 50, "asked again and again after the cancel"
+            raise errors.FloodWaitError(request=None, capture=600)
+        async for msg in read(chat, **kwargs):
+            yield msg
+
+    accounts.source.iter_messages = limited
+    engine, events = await _start(accounts, mode="copy")
+    await _wait_until(lambda: refused)
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+    assert len(refused) == 1
+
+
 async def test_slow_mode_is_waited_out_without_slowing_the_job_down(monkeypatch):
     monkeypatch.setenv("FLOOD_EXTRA_BUFFER", "0")
     monkeypatch.setenv("FLOOD_AUTO_PAUSE_COUNT", "1")

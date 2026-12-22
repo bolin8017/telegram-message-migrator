@@ -372,7 +372,7 @@ async def discard_interrupted_job(request: Request, job_id: str):
     return {"status": "discarded"}
 
 
-# ── Estimation & target chats ────────────────────────────────────────
+# ── Estimation ────────────────────────────────────────
 
 
 # The estimate reads at most this many messages. It is requested on every chat
@@ -465,26 +465,6 @@ async def estimate_count(
     # Stopped by the read limit rather than by the start of the range (or of the chat).
     capped = not reached_start and scanned >= _ESTIMATE_SCAN_LIMIT
     return {"count": count, "total": total, "capped": capped, "pace": _pace()}
-
-
-@router.get("/target-chats")
-async def target_chats(
-    request: Request,
-    target_account: AccountKey = "account_b",
-):
-    """List target account chats for target selection (JSON)."""
-    from .chats import _dialog_to_chat
-
-    sm = await resolve_session_manager(request)
-    if not await sm.is_authorized(target_account):
-        raise HTTPException(400, f"Target account ({target_account}) not logged in")
-
-    client = sm.get_client(target_account)
-    chats = []
-    async for dialog in client.iter_dialogs(limit=100):
-        chats.append(_dialog_to_chat(dialog).model_dump())
-
-    return {"chats": chats}
 
 
 # ── History ──────────────────────────────────────────────────────────

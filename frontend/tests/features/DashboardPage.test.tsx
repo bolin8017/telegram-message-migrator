@@ -66,7 +66,6 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = vi.fn();
   HTMLDialogElement.prototype.close = vi.fn();
   vi.mocked(transferApi.estimateCount).mockResolvedValue({ count: 0, total: 0, capped: false });
-  vi.mocked(transferApi.getTargetChats).mockResolvedValue({ chats: [] });
 });
 
 afterEach(() => {

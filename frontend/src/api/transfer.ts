@@ -2,7 +2,6 @@ import { apiFetch } from './client';
 import type { TransferPace } from '../utils/duration';
 import type {
   AccountKey,
-  ChatInfo,
   TransferJobCreate,
   TransferStatusResponse,
 } from '../types/api';
@@ -58,9 +57,4 @@ export async function estimateCount(
   return apiFetch<{ count: number; total: number; capped: boolean; pace?: TransferPace }>(
     `/api/transfer/estimate-count?${qs}`,
   );
-}
-
-export async function getTargetChats(targetAccount: AccountKey = 'account_b') {
-  const qs = new URLSearchParams({ target_account: targetAccount });
-  return apiFetch<{ chats: ChatInfo[] }>(`/api/transfer/target-chats?${qs}`);
 }

@@ -7,16 +7,8 @@ import type {
   MessageListResponse,
 } from '../types/api';
 
-export async function listChats(
-  account: AccountKey,
-  params: { limit?: number; offset?: number; search?: string; sort?: string } = {},
-) {
-  const qs = new URLSearchParams();
-  if (params.limit) qs.set('limit', String(params.limit));
-  if (params.offset) qs.set('offset', String(params.offset));
-  if (params.search) qs.set('search', params.search);
-  if (params.sort) qs.set('sort', params.sort);
-  return apiFetch<ChatListResponse>(`/api/chats/${account}?${qs}`);
+export async function listChats(account: AccountKey) {
+  return apiFetch<ChatListResponse>(`/api/chats/${account}`);
 }
 
 export async function listMessages(

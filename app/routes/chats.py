@@ -40,6 +40,13 @@ def _classify_entity(entity) -> str:
     return "user"
 
 
+def _can_post(entity) -> bool:
+    """False for a channel the account only reads."""
+    if isinstance(entity, types.Channel) and entity.broadcast:
+        return bool(entity.creator or (entity.admin_rights and entity.admin_rights.post_messages))
+    return True
+
+
 def _dialog_to_chat(dialog) -> ChatInfo:
     entity = dialog.entity
     title = dialog.title or ""
@@ -51,6 +58,8 @@ def _dialog_to_chat(dialog) -> ChatInfo:
         type=_classify_entity(entity),
         unread_count=dialog.unread_count or 0,
         last_message_date=dialog.date,
+        is_self=isinstance(entity, types.User) and bool(entity.is_self),
+        can_post=_can_post(entity),
     )
 
 
@@ -113,54 +122,16 @@ async def _peer_or_404(client, chat_id: int):
 
 
 @router.get("/{account}", response_model=ChatListResponse)
-async def list_chats(
-    request: Request,
-    account: AccountKey,
-    limit: int = 50,
-    offset: int = 0,
-    search: str = "",
-    sort: str = "recent",
-):
-    """List dialogs for the given account, returns JSON."""
+async def list_chats(request: Request, account: AccountKey):
+    """Every chat of the account, most recent first. Searching and sorting is up to the caller."""
     sm = await resolve_session_manager(request)
     client = sm.get_client(account)
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
 
-    # Fetch more than needed when searching (search is client-side filter)
-    fetch_limit = limit + offset + (200 if search else 0)
     relay_chat_id = await sm.relay_chat_id()  # this tool's own group, nothing to transfer
-    all_chats: list[ChatInfo] = []
-    async for dialog in client.iter_dialogs(limit=fetch_limit):
-        if dialog.id == relay_chat_id:
-            continue
-        info = _dialog_to_chat(dialog)
-        if search and search.lower() not in info.title.lower():
-            continue
-        all_chats.append(info)
-
-    # Sort
-    if sort == "name":
-        all_chats.sort(key=lambda c: c.title.lower())
-    elif sort == "unread":
-        all_chats.sort(key=lambda c: c.unread_count, reverse=True)
-    # "recent" is default order from Telegram
-
-    total = len(all_chats)
-    chats = all_chats[offset : offset + limit]
-    has_more = offset + limit < total
-
-    return ChatListResponse(chats=chats, has_more=has_more)
-
-
-@router.get("/{account}/titles")
-async def chat_titles(request: Request, account: AccountKey) -> dict[int, str]:
-    """The title of every chat of the account by id. Job records hold ids only, so the history needs it."""
-    sm = await resolve_session_manager(request)
-    client = sm.get_client(account)
-    if not await sm.is_authorized(account):
-        raise HTTPException(status_code=401, detail="Not logged in.")
-    return {dialog.id: _dialog_to_chat(dialog).title async for dialog in client.iter_dialogs()}
+    chats = [_dialog_to_chat(dialog) async for dialog in client.iter_dialogs() if dialog.id != relay_chat_id]
+    return ChatListResponse(chats=chats)
 
 
 @router.get("/{account}/{chat_id}/messages", response_model=MessageListResponse)

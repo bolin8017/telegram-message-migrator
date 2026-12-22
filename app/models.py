@@ -51,6 +51,8 @@ class ChatInfo(BaseModel):
     type: Literal["user", "group", "supergroup", "channel"]
     unread_count: int = 0
     last_message_date: datetime | None = None
+    is_self: bool = False  # the account's own Saved Messages
+    can_post: bool = True  # False for a channel the account only reads
 
 
 class MessageInfo(BaseModel):
@@ -67,7 +69,6 @@ class MessageInfo(BaseModel):
 
 class ChatListResponse(BaseModel):
     chats: list[ChatInfo]
-    has_more: bool = False
 
 
 class MessageListResponse(BaseModel):

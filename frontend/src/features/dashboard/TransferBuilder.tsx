@@ -4,7 +4,8 @@ import AccountCard from './AccountCard';
 import ChatSelectModal from './ChatSelectModal';
 import MessageCalendar from './MessageCalendar';
 import TransferConfirmDialog from './TransferConfirmDialog';
-import { createJob, estimateCount, getTargetChats } from '../../api/transfer';
+import { createJob, estimateCount } from '../../api/transfer';
+import { useChats } from '../../hooks/useChats';
 import { listMessages } from '../../api/chats';
 import { useTransferStore } from '../../stores/transferStore';
 import { ApiError } from '../../api/client';
@@ -72,13 +73,8 @@ export default function TransferBuilder() {
   }, []);
 
   // ── Target chats query ───────────────────────────
-  const { data: targetChatsData, isLoading: targetChatsLoading } = useQuery({
-    queryKey: ['targetChats', targetAccount],
-    queryFn: () => getTargetChats(targetAccount),
-    enabled: targetType === 'manual',
-    staleTime: 2 * 60 * 1000,
-  });
-  const targetChats = targetChatsData?.chats ?? [];
+  const { data: targetAccountChats, isLoading: targetChatsLoading } = useChats(targetAccount, targetType === 'manual');
+  const targetChats = (targetAccountChats ?? []).filter((chat) => chat.can_post);
 
   // ── Estimate query ───────────────────────────────
   // The picked days are days in the user's time zone; send the instants at

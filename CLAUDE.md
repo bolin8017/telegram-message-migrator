@@ -121,6 +121,7 @@ telegram-message-migrator/
 - Routing: React Router v8 (declarative `BrowserRouter` API, imported from `react-router`)
 - Texts: react-i18next, English and Traditional Chinese (`src/i18n/en.ts`, `zh-TW.ts`; same keys, checked by the compiler). No literal text in components. The server answers in English and `serverText()` translates it by its exact text, so a new or changed `HTTPException` detail or error reason needs an entry in `src/i18n/serverMessages.zh-TW.json` (`tests/test_server_messages.py` fails without it)
 - Testing: Vitest + Testing Library
+- Pages other than the landing page are loaded on demand (`src/App.tsx`); a file that is gone after a deployment reloads the page (`vite:preloadError` in `src/main.tsx`)
 - Path alias: `@/*` maps to `./src/*`
 - Vite dev server proxies `/api` and `/health` to FastAPI at `:8000`
 - Production build outputs to `app/static/dist/`

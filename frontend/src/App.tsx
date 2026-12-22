@@ -1,26 +1,32 @@
+import { lazy, Suspense } from 'react';
 import { Routes, Route } from 'react-router';
-import Layout from './components/Layout';
-import ProtectedRoute from './components/ProtectedRoute';
+import LoadingSpinner from './components/LoadingSpinner';
 import LandingPage from './pages/LandingPage';
-import OnboardingPage from './pages/OnboardingPage';
-import DashboardPage from './pages/DashboardPage';
-import HistoryPage from './pages/HistoryPage';
-import LivePage from './pages/LivePage';
-import SettingsPage from './pages/SettingsPage';
+
+// The landing page comes with the first file; the application follows when it is opened.
+const Layout = lazy(() => import('./components/Layout'));
+const ProtectedRoute = lazy(() => import('./components/ProtectedRoute'));
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const HistoryPage = lazy(() => import('./pages/HistoryPage'));
+const LivePage = lazy(() => import('./pages/LivePage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/" element={<LandingPage />} />
-      <Route path="/onboarding" element={<OnboardingPage />} />
-      <Route element={<ProtectedRoute />}>
-        <Route element={<Layout />}>
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="/live" element={<LivePage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+    <Suspense fallback={<LoadingSpinner />}>
+      <Routes>
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/onboarding" element={<OnboardingPage />} />
+        <Route element={<ProtectedRoute />}>
+          <Route element={<Layout />}>
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/live" element={<LivePage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+          </Route>
         </Route>
-      </Route>
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }

@@ -29,6 +29,12 @@ export function formatDuration(totalSeconds: number): string {
   return hours % 24 === 0 ? days : i18n.t('duration.daysHours', { days, hours: hours % 24 });
 }
 
+/** How long *count* messages take: a wait of a day after each full day's worth, and the sending time of the rest. */
+export function transferSeconds(count: number, dailyCap: number, secondsPerMessage: number): number {
+  const fullDays = Math.floor(Math.max(count - 1, 0) / dailyCap);
+  return fullDays * DAY + (count - fullDays * dailyCap) * secondsPerMessage;
+}
+
 /** An instant in the reader's own time zone: "Sat, Jan 16, 08:00 PM". */
 export function formatLocalTime(isoInstant: string): string {
   return new Date(isoInstant).toLocaleString(i18n.language, {
@@ -68,12 +74,10 @@ export function describeTransferDuration(
   const isLowerBound = mode === 'copy' || (totalIsLowerBound && !limited);
   const qualifier = i18n.t(isLowerBound ? 'duration.atLeast' : 'duration.about');
   const sentences = limited ? [i18n.t('duration.jobLimit', { limit })] : [];
+  const duration = formatDuration(transferSeconds(count, pace.daily_cap, perMessage));
   if (count <= pace.daily_cap) {
-    const duration = formatDuration(count * perMessage);
     sentences.push(i18n.t(limited ? 'duration.firstTake' : 'duration.takes', { limit, qualifier, duration }));
   } else {
-    const fullDays = Math.floor((count - 1) / pace.daily_cap);
-    const duration = formatDuration(fullDays * DAY + (count - fullDays * pace.daily_cap) * perMessage);
     const cap = number(pace.daily_cap);
     sentences.push(
       i18n.t(limited ? 'duration.dailyCapFirst' : 'duration.dailyCap', { cap, limit, qualifier, duration }),

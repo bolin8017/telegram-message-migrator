@@ -169,6 +169,7 @@ const en = {
     qrSteps: 'On your phone, open Telegram → Settings → Devices → Link Desktop Device, and point the camera at the code.',
     qrLabel: 'QR code for logging in to Telegram',
     qrAgain: 'Show a new code',
+    qrOffline: 'The server cannot be reached. Trying again...',
     phone: 'Phone Number',
     code: 'Verification Code',
     password: '2FA Password',

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { logout } from '../../api/auth';
@@ -7,6 +8,7 @@ import { ApiError } from '../../api/client';
 import { useAuthStore } from '../../stores/authStore';
 import { useTransferStore } from '../../stores/transferStore';
 import { useLiveStore } from '../../stores/liveStore';
+import { forgetAccountData } from '../../hooks/useChats';
 import { useTheme } from '../../hooks/useTheme';
 import type { AccountKey } from '../../types/api';
 
@@ -24,6 +26,7 @@ function AccountRow({
     accountKey === 'account_a' ? s.accountA : s.accountB,
   );
   const setAccount = useAuthStore((s) => s.setAccount);
+  const queryClient = useQueryClient();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +36,7 @@ function AccountRow({
     setLoading(true);
     try {
       await logout(accountKey);
+      forgetAccountData(queryClient, accountKey);
       setAccount(accountKey, null);
     } catch (err) {
       if (err instanceof ApiError) {

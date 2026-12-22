@@ -143,11 +143,7 @@ async def test_completed_login_is_stored_in_the_callers_session(multi_app, teleg
     assert resp.json()["status"] == "success"
     assert "warning" not in resp.json()
     assert status.json()["account_a"]["name"] == "Ada"
-    async with aiosqlite.connect(multi_app.state.db_path) as db:
-        cursor = await db.execute(
-            "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
-        )
-        assert (await cursor.fetchone())[0] is not None
+    assert await _stored_session(multi_app, token) is not None
 
 
 async def test_a_login_that_cannot_be_stored_is_undone(multi_app, telegram):
@@ -314,6 +310,25 @@ async def test_sending_a_code_for_an_account_that_is_logged_in_is_refused(single
 # ── Errors reported by Telegram ───────────────────────────────────────
 
 
+def _accepted_then(client: MagicMock, error: Exception) -> None:
+    """Telegram accepts the login, and a request after it fails."""
+    accept = client.sign_in.side_effect
+
+    async def sign_in(*args, **kwargs):
+        await accept(*args, **kwargs)
+        raise error
+
+    client.sign_in = AsyncMock(side_effect=sign_in)
+
+
+async def _stored_session(application: FastAPI, token: str) -> bytes | None:
+    async with aiosqlite.connect(application.state.db_path) as db:
+        cursor = await db.execute(
+            "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
+        )
+        return (await cursor.fetchone())[0]
+
+
 def _client_of(telegram) -> MagicMock:
     return telegram[0][2]
 
@@ -387,6 +402,30 @@ async def test_flood_wait_on_two_factor_reports_the_wait(single_app, telegram):
 
     assert resp.status_code == 429
     assert resp.json()["wait_seconds"] == 300
+
+
+@pytest.mark.parametrize("error", [ConnectionError("lost"), errors.InterdcCallErrorError(request=None, capture=2)])
+async def test_a_login_that_telegram_accepted_counts_even_if_an_error_follows(multi_app, telegram, error):
+    """Telethon asks for more once the login is accepted. Otherwise the account is logged in and the user stuck."""
+    async with _http(multi_app) as http:
+        token = await _setup(http)
+        await http.post("/api/auth/send-code/account_a", json={"phone": PHONE})
+        _accepted_then(_client_of(telegram), error)
+
+        resp = await http.post("/api/auth/submit-code/account_a", json={"code": "12345"})
+
+    assert (resp.json()["status"], resp.json()["user"]["name"]) == ("success", "Ada")
+    assert await _stored_session(multi_app, token) is not None
+
+
+async def test_a_connection_lost_before_the_login_is_reported(single_app, telegram):
+    async with _http(single_app) as http:
+        await http.post("/api/auth/send-code/account_a", json={"phone": PHONE})
+        _client_of(telegram).sign_in.side_effect = ConnectionError("lost")
+
+        resp = await http.post("/api/auth/submit-code/account_a", json={"code": "12345"})
+
+    assert (resp.status_code, resp.json()["detail"]) == (502, "Cannot connect to Telegram. Please try again.")
 
 
 # ── Login by QR code ──────────────────────────────────────────────────
@@ -463,11 +502,7 @@ async def test_scanning_the_code_logs_in_and_stores_the_login(multi_app, qr_code
     assert offered.json() == waiting.json() == {"status": "waiting", "url": "tg://login?token=0"}
     assert done.json()["status"] == "success"
     assert done.json()["user"]["name"] == "Ada"
-    async with aiosqlite.connect(multi_app.state.db_path) as db:
-        cursor = await db.execute(
-            "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
-        )
-        assert (await cursor.fetchone())[0] is not None
+    assert await _stored_session(multi_app, token) is not None
 
 
 async def test_a_scan_is_not_lost_when_the_page_is_reloaded(multi_app, qr_codes):
@@ -479,11 +514,20 @@ async def test_a_scan_is_not_lost_when_the_page_is_reloaded(multi_app, qr_codes)
         status = await http.get("/api/auth/status")
 
     assert status.json()["account_a"]["name"] == "Ada"
-    async with aiosqlite.connect(multi_app.state.db_path) as db:
-        cursor = await db.execute(
-            "SELECT encrypted_session_a FROM user_sessions WHERE session_token_hash = ?", (hash_token(token),)
-        )
-        assert (await cursor.fetchone())[0] is not None
+    assert await _stored_session(multi_app, token) is not None
+
+
+async def test_a_scan_that_telegram_accepted_counts_even_if_an_error_follows(multi_app, telegram, qr_codes):
+    async with _http(multi_app) as http:
+        token = await _setup(http)
+        await http.post("/api/auth/qr/account_a")
+        _accepted_then(_client_of(telegram), ConnectionError("lost"))
+        await qr_codes[0].happens(None)
+
+        checked = await http.post("/api/auth/qr/account_a/check")
+
+    assert checked.json()["status"] == "success"
+    assert await _stored_session(multi_app, token) is not None
 
 
 async def test_an_expired_code_is_replaced_by_a_new_one(single_app, qr_codes):
@@ -531,7 +575,7 @@ async def test_a_login_completed_unnoticed_is_ended_and_can_be_repeated(single_a
 
         again = await http.post("/api/auth/qr/account_a")
 
-    assert failed.status_code == 502
+    assert failed.status_code == 400
     telegram[0][2].log_out.assert_awaited_once()
     assert again.json()["status"] == "waiting"
 

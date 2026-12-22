@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { sendCode, submitCode, submit2FA } from '../../api/auth';
 import { ApiError } from '../../api/client';
+import { forgetAccountData } from '../../hooks/useChats';
 import { useAuthStore } from '../../stores/authStore';
 import FloodWaitTimer from '../../components/FloodWaitTimer';
 import QrLogin from './QrLogin';
@@ -33,6 +35,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
   const [floodWaitSeconds, setFloodWaitSeconds] = useState<number | null>(null);
 
   const setAccount = useAuthStore((s) => s.setAccount);
+  const queryClient = useQueryClient();
 
   /** Show what went wrong. Returns the ApiError so callers can react to its status. */
   function reportError(err: unknown): ApiError | null {
@@ -81,6 +84,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
   }
 
   function finish(user: AccountInfo) {
+    forgetAccountData(queryClient, account);
     setAccount(account, user);
     onNext();
   }

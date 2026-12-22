@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useTranslation } from 'react-i18next';
 import { checkQrLogin, startQrLogin } from '../../api/auth';
+import { ApiError } from '../../api/client';
 import type { AccountInfo, AccountKey } from '../../types/api';
 
 const CHECK_EVERY_MS = 2000;
@@ -20,6 +21,7 @@ export default function QrLogin({ account, onStart, onDone, onPassword, onError 
   const { t } = useTranslation();
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [offline, setOffline] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const done = useEffectEvent(onDone);
   const password = useEffectEvent(onPassword);
@@ -37,8 +39,17 @@ export default function QrLogin({ account, onStart, onDone, onPassword, onError 
         if (answer.status === 'success' && answer.user) return done(answer.user);
         if (answer.url) setUrl(answer.url);
         timer = setTimeout(() => void step(checkQrLogin), CHECK_EVERY_MS);
+        setOffline(false);
       } catch (err) {
         if (!active) return;
+        // Only the server's own answer ends the login. It goes on waiting for the
+        // scan while this page cannot reach it, so keep asking.
+        if (ask === checkQrLogin && !(err instanceof ApiError && err.status === 400)) {
+          console.warn('Could not ask how the QR login stands:', err);
+          setOffline(true);
+          timer = setTimeout(() => void step(checkQrLogin), CHECK_EVERY_MS);
+          return;
+        }
         setFailed(true);
         error(err);
       }
@@ -55,6 +66,7 @@ export default function QrLogin({ account, onStart, onDone, onPassword, onError 
     onStart();
     setUrl(null);
     setFailed(false);
+    setOffline(false);
     setAttempt(attempt + 1);
   }
 
@@ -68,6 +80,11 @@ export default function QrLogin({ account, onStart, onDone, onPassword, onError 
         <QRCodeSVG value={url} size={224} marginSize={4} title={t('login.qrLabel')} className="rounded-box" />
       ) : (
         <span className="loading loading-spinner loading-lg" />
+      )}
+      {offline && !failed && (
+        <p className="text-sm text-warning" role="status">
+          {t('login.qrOffline')}
+        </p>
       )}
       <p className="text-sm text-base-content/70">{t('login.qrSteps')}</p>
     </div>

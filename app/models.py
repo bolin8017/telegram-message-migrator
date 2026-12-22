@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 # ── Auth ──────────────────────────────────────────────
 
@@ -101,9 +101,10 @@ class LiveForwardStart(BaseModel):
     keyword_blacklist: str = ""
 
 
-class TransferJobCreate(BaseModel):
+class TransferSettings(BaseModel):
+    """What a transfer does, apart from which chat it reads."""
+
     source_account: Literal["account_a", "account_b"] = "account_a"
-    source_chat_id: int
     mode: TransferMode = TransferMode.forward
     target_type: TargetType = TargetType.saved_messages
     target_chat_id: int | None = None
@@ -124,13 +125,25 @@ class TransferJobCreate(BaseModel):
         return self
 
 
+class TransferJobCreate(TransferSettings):
+    source_chat_id: int
+
+
+class TransferBatchCreate(TransferSettings):
+    """Several chats, transferred one after another with the same settings."""
+
+    source_chat_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
 class TransferStatus(StrEnum):
+    queued = "queued"  # waits for the chats before it (transfer_queue.py)
     pending = "pending"
     running = "running"
     paused = "paused"
     completed = "completed"
     failed = "failed"
     cancelled = "cancelled"
+    interrupted = "interrupted"  # cut short without the user asking; can be continued
 
 
 class TransferProgress(BaseModel):

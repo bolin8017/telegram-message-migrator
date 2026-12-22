@@ -146,6 +146,7 @@ async def lifespan(app: FastAPI):
         from .live_forwarder import LiveForwarder
         from .telegram_client import SessionManager
         from .transfer_engine import TransferEngine
+        from .transfer_queue import TransferQueue
 
         sm = SessionManager(
             api_id=s.telegram_api_id,
@@ -155,6 +156,7 @@ async def lifespan(app: FastAPI):
         await sm.connect_all()
         app.state.session_manager = sm
         app.state.engine = TransferEngine(session_manager=sm)
+        app.state.transfer_queue = TransferQueue(app.state.engine, sm)
         app.state.live_forwarder = LiveForwarder(session_manager=sm)
     else:
         # Multi-user mode: initialize semaphore and cleanup task
@@ -169,6 +171,9 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     if s.single_user_mode:
+        # Before the connections go: a job would take their loss for failed messages.
+        await app.state.transfer_queue.interrupt()
+        await app.state.engine.interrupt()
         await app.state.session_manager.disconnect_all()
     else:
         app.state.cleanup_task.cancel()

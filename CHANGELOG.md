@@ -8,12 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Several chats can be transferred as one piece of work: they run one after another at one pace, a chat that fails does not stop the ones after it, and chats that are still waiting can be taken out. After a server restart, Continue picks up the whole list where it stopped. If an account stops working, the remaining chats are kept for later instead of failing one by one.
 - A transfer can create its own destination: a private group (or, for a channel, a channel) in the destination account, named after the source chat. A later transfer of the same chat goes on in the same place, and a chat with nothing to transfer creates nothing.
 - Albums stay albums. Photos, videos and files that were sent as one album arrive as one album, in every mode; they used to arrive as separate messages. Each message of an album still waits its turn at the rate limiter and counts towards the daily cap.
 - Copy mode keeps replies: a copied message that answered another one answers its copy, also when the first message was copied by an earlier transfer. (Telegram does not keep replies on forwarded messages.)
 
 ### Changed
 
+- The tool's own relay group no longer appears in the list of chats to transfer.
 - Copy mode no longer downloads and re-uploads files that Telegram already has. The destination account sends them again by reference, taken from the source chat if it can see it, else from the relay group. Voice messages, round videos and stickers stay what they are, and the 2 GB upload limit no longer applies to them. Files are still downloaded and uploaded when the source chat protects its content; they, too, now keep their kind. The pace per message is unchanged.
 
 ### Fixed

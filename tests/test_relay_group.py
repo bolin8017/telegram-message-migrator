@@ -200,3 +200,33 @@ async def test_cleanup_relay_messages_best_effort():
 
     sm._clients["account_a"].__call__ = AsyncMock(side_effect=Exception("API error"))
     await sm.cleanup_relay_messages([1, 2, 3])  # should not raise
+
+
+async def test_the_relay_group_is_left_out_of_the_chat_list(relay_db):
+    """It is this tool's own; "select all" must not transfer it."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from telethon import utils
+    from telethon.tl import types
+
+    from app.routes import chats
+
+    telegram = _Telegram()
+    await _manager(telegram).ensure_relay_group()
+    sm = _manager(telegram)  # after a restart: the group is known from the database only
+    relay_id = utils.get_peer_id(types.PeerChannel(telegram.created[0]))
+
+    async def iter_dialogs(*args, **kwargs):
+        for chat_id, title in ((relay_id, "TMM Relay"), (7, "Family")):
+            yield SimpleNamespace(id=chat_id, title=title, entity=types.ChatEmpty(1), unread_count=0, date=None)
+
+    sm.get_client("account_a").iter_dialogs = iter_dialogs
+    application = FastAPI()
+    application.include_router(chats.router)
+    application.state.session_manager = sm
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as http:
+        listed = (await http.get("/api/chats/account_a")).json()["chats"]
+
+    assert [chat["title"] for chat in listed] == ["Family"]

@@ -22,6 +22,7 @@ class UserContext:
     session_token: str  # browser cookie value
     session_manager: Any = None  # will be SessionManager (avoid circular import)
     engine: Any = None  # will be TransferEngine | None
+    queue: Any = None  # will be TransferQueue | None
     live_forwarder: Any = None  # will be LiveForwarder | None
     rate_limiter: Any = None  # will be RateLimiter
     last_active: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -39,7 +40,9 @@ class UserContext:
         Busy contexts are never unloaded to make room for another session.
         """
         return (
-            getattr(self.engine, "is_running", False) is True or getattr(self.live_forwarder, "active", False) is True
+            getattr(self.engine, "is_running", False) is True
+            or getattr(self.queue, "is_running", False) is True
+            or getattr(self.live_forwarder, "active", False) is True
         )
 
 

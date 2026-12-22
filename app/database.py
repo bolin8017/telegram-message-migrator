@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 
 from .config import get_settings
+from .models import TransferJobCreate
 
 _CREATE_TABLES = """
 CREATE TABLE IF NOT EXISTS transfers (
@@ -157,6 +158,13 @@ _MIGRATIONS: list[list[str]] = [
         "ALTER TABLE transfers ADD COLUMN owner_user_id INTEGER",
         "CREATE INDEX idx_transfers_owner ON transfers(owner_user_id)",
     ],
+    # 6: transfers.batch_id / batch_position — jobs created together to run one
+    #    after another (a queue of chats). NULL for a job started on its own.
+    [
+        "ALTER TABLE transfers ADD COLUMN batch_id TEXT",
+        "ALTER TABLE transfers ADD COLUMN batch_position INTEGER",
+        "CREATE INDEX idx_transfers_batch ON transfers(batch_id)",
+    ],
 ]
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -194,7 +202,8 @@ async def init_db() -> None:
         # No job survives a restart of the process: whatever was still under
         # way was cut short. The dashboard offers to continue such a job.
         await db.execute(
-            "UPDATE transfers SET status='interrupted', updated_at=? WHERE status IN ('pending', 'running', 'paused')",
+            """UPDATE transfers SET status='interrupted', updated_at=?
+               WHERE status IN ('queued', 'pending', 'running', 'paused')""",
             (_now(),),
         )
         # Rows written before the cache was keyed by Telegram user id used the
@@ -235,6 +244,54 @@ async def create_transfer(
             _now(),
             _now(),
         ),
+    )
+    await db.commit()
+
+
+async def create_transfer_batch(
+    db: aiosqlite.Connection,
+    batch_id: str,
+    jobs: list[tuple[str, TransferJobCreate]],
+    *,
+    source_account_id: int | None,
+    dest_account_id: int | None,
+    owner_user_id: int | None = None,
+) -> None:
+    """Record jobs (id and settings) that run one after another, all waiting for their turn."""
+    now = _now()
+    await db.executemany(
+        """INSERT INTO transfers
+           (id, source_chat_id, dest_chat_id, mode, target_type, status, config_json, source_account_id,
+            dest_account_id, owner_user_id, batch_id, batch_position, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                job_id,
+                config.source_chat_id,
+                config.target_chat_id,
+                config.mode.value,
+                config.target_type.value,
+                config.model_dump_json(),
+                source_account_id,
+                dest_account_id,
+                owner_user_id,
+                batch_id,
+                position,
+                now,
+                now,
+            )
+            for position, (job_id, config) in enumerate(jobs)
+        ],
+    )
+    await db.commit()
+
+
+async def set_queued_transfers_status(db: aiosqlite.Connection, job_ids: list[str], status: str) -> None:
+    """Move jobs that never started to *status*."""
+    now = _now()
+    await db.executemany(
+        "UPDATE transfers SET status = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+        [(status, now, job_id) for job_id in job_ids],
     )
     await db.commit()
 
@@ -444,45 +501,62 @@ async def get_interrupted_transfer(db: aiosqlite.Connection, owner_user_id: int 
     cursor = await db.execute(
         # The row's own counter is only written when a job pauses or ends; the
         # message records are what was actually transferred.
-        """SELECT id, source_chat_id, mode, total_messages, updated_at,
+        """SELECT id, source_chat_id, mode, total_messages, updated_at, batch_id,
                   (SELECT COUNT(*) FROM messages m WHERE m.transfer_id = transfers.id AND m.status = 'done')
                       AS transferred_count
            FROM transfers WHERE status = 'interrupted' AND owner_user_id IS ?
-           ORDER BY updated_at DESC, created_at DESC LIMIT 1""",
+           ORDER BY updated_at DESC, created_at DESC, batch_position LIMIT 1""",
         (owner_user_id,),
     )
     row = await cursor.fetchone()
     return dict(row) if row else None
 
 
-async def get_interrupted_transfer_by_id(
-    db: aiosqlite.Connection, transfer_id: str, owner_user_id: int | None
-) -> dict | None:
-    """One interrupted job, only if it belongs to this owner."""
-    cursor = await db.execute(
-        """SELECT id, config_json, source_account_id, dest_account_id FROM transfers
-           WHERE id = ? AND status = 'interrupted' AND owner_user_id IS ?""",
-        (transfer_id, owner_user_id),
-    )
-    row = await cursor.fetchone()
-    return dict(row) if row else None
+async def get_interrupted_group(db: aiosqlite.Connection, transfer_id: str, owner_user_id: int | None) -> list[dict]:
+    """An interrupted job of this owner together with the rest of its queue that is interrupted too, in order.
 
-
-async def close_interrupted_transfer(
-    db: aiosqlite.Connection, transfer_id: str, owner_user_id: int | None, status: str
-) -> bool:
-    """Move the owner's interrupted job to *status*; False if it was not theirs or no longer interrupted.
-
-    The update is conditional on the row still being interrupted, so of two
-    requests to continue the same job only one succeeds.
+    A job started on its own is a group of one. Empty if there is no such job.
     """
     cursor = await db.execute(
-        """UPDATE transfers SET status = ?, updated_at = ?
-           WHERE id = ? AND status = 'interrupted' AND owner_user_id IS ?""",
-        (status, _now(), transfer_id, owner_user_id),
+        """SELECT id, source_chat_id, config_json, source_account_id, dest_account_id, batch_id FROM transfers
+           WHERE status = 'interrupted' AND owner_user_id IS ?
+             AND (id = ? OR batch_id = (SELECT batch_id FROM transfers WHERE id = ?))
+           ORDER BY batch_position""",
+        (owner_user_id, transfer_id, transfer_id),
     )
+    rows = [dict(row) for row in await cursor.fetchall()]
+    # The id itself must be one of them: another owner's id names nothing here.
+    return rows if any(row["id"] == transfer_id for row in rows) else []
+
+
+async def close_interrupted_transfers(
+    db: aiosqlite.Connection, transfer_ids: list[str], owner_user_id: int | None, status: str
+) -> bool:
+    """Move the owner's interrupted jobs to *status*; False if any was not theirs or no longer interrupted.
+
+    All or nothing, and conditional on the rows still being interrupted, so
+    of two requests to continue the same jobs only one succeeds.
+    """
+    now = _now()
+    closed = 0
+    for transfer_id in transfer_ids:
+        cursor = await db.execute(
+            """UPDATE transfers SET status = ?, updated_at = ?
+               WHERE id = ? AND status = 'interrupted' AND owner_user_id IS ?""",
+            (status, now, transfer_id, owner_user_id),
+        )
+        closed += cursor.rowcount
+    if closed != len(transfer_ids) or not closed:
+        await db.rollback()
+        return False
     await db.commit()
-    return cursor.rowcount == 1
+    return True
+
+
+async def reopen_interrupted_transfers(db: aiosqlite.Connection, transfer_ids: list[str]) -> None:
+    """Offer jobs again whose continuation did not start."""
+    await db.executemany("UPDATE transfers SET status = 'interrupted' WHERE id = ?", [(i,) for i in transfer_ids])
+    await db.commit()
 
 
 async def get_transfer_history(db: aiosqlite.Connection, limit: int = 50, offset: int = 0) -> list[dict]:

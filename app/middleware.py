@@ -80,6 +80,7 @@ async def get_user_context(request: Request) -> UserContext:
             session_token="",
             session_manager=state.session_manager,
             engine=getattr(state, "engine", None),
+            queue=getattr(state, "transfer_queue", None),
             live_forwarder=getattr(state, "live_forwarder", None),
         )
     return await require_user(request)
@@ -191,6 +192,8 @@ async def admit_context(ctx: UserContext) -> None:
 async def shutdown_context(ctx: UserContext) -> None:
     """Stop a context's work and disconnect its Telegram clients (best effort)."""
     try:
+        if getattr(ctx.queue, "is_running", False) is True:
+            await ctx.queue.stop()
         if getattr(ctx.engine, "is_running", False) is True:
             await ctx.engine.stop()  # its last record is written before anyone deletes the user's rows
         if getattr(ctx.live_forwarder, "active", False) is True:
@@ -205,7 +208,7 @@ async def shutdown_context(ctx: UserContext) -> None:
 
 
 def attach_runtime(ctx: UserContext, app) -> None:
-    """Give a context its TransferEngine and LiveForwarder if it lacks them.
+    """Give a context its TransferEngine, TransferQueue and LiveForwarder if it lacks them.
 
     Used after login and after a rebuild, so both paths produce a context
     that can run transfers.
@@ -214,6 +217,7 @@ def attach_runtime(ctx: UserContext, app) -> None:
     from .live_forwarder import LiveForwarder
     from .rate_limiter import RateLimiter
     from .transfer_engine import TransferEngine
+    from .transfer_queue import TransferQueue
 
     s = get_settings()
     if ctx.engine is None:
@@ -222,6 +226,8 @@ def attach_runtime(ctx: UserContext, app) -> None:
             semaphore=getattr(app.state, "semaphore", None),
             max_messages=s.max_messages_per_job,
         )
+    if ctx.queue is None:
+        ctx.queue = TransferQueue(ctx.engine, ctx.session_manager)
     if ctx.live_forwarder is None:
         ctx.live_forwarder = LiveForwarder(session_manager=ctx.session_manager)
     if ctx.rate_limiter is None:

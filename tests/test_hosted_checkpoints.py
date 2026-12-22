@@ -314,7 +314,7 @@ async def test_a_job_started_over_the_api_belongs_to_the_caller(hosted_db):
         ctx = uc.get_context(http.cookies.get("session_id"))
         ctx.user_id = ADA  # account A has logged in
         ctx.session_manager = MagicMock(is_authorized=AsyncMock(return_value=True))
-        ctx.engine = MagicMock(start=AsyncMock(return_value="job-1"))
+        ctx.engine = MagicMock(start=AsyncMock(return_value="job-1"), is_running=False)
 
         resp = await http.post("/api/transfer/jobs", json={"source_chat_id": SOURCE_CHAT_ID, "mode": "forward"})
 
@@ -338,7 +338,7 @@ async def test_upgrade_leaves_existing_jobs_without_an_owner(tmp_path, monkeypat
     await database.init_db()
 
     assert await _rows(tmp_path / "old.db", "SELECT id, owner_user_id FROM transfers") == [("old-job", None)]
-    assert await _rows(tmp_path / "old.db", "PRAGMA user_version") == [(5,)]
+    assert await _rows(tmp_path / "old.db", "PRAGMA user_version") == [(database.SCHEMA_VERSION,)]
 
 
 # ── The daily cap after a restart ─────────────────────────────────────

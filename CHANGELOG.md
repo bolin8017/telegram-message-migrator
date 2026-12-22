@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The interface is available in Traditional Chinese. The browser's language decides, and a selector in the navigation changes it.
+- The setup page explains what the API credentials are for and what to do when my.telegram.org only answers "ERROR".
 - Several chats can be transferred as one piece of work: they run one after another at one pace, a chat that fails does not stop the ones after it, and chats that are still waiting can be taken out. After a server restart, Continue picks up the whole list where it stopped. If an account stops working, the remaining chats are kept for later instead of failing one by one.
 - Transfer history on hosted instances too, for one's own transfers only: what was transferred, which messages could not be and why, and an export of the message log. Any earlier transfer (or list of chats) can be run again; it sends only what is new or failed before.
 - A transfer can create its own destination: a private group (or, for a channel, a channel) in the destination account, named after the source chat. A later transfer of the same chat goes on in the same place, and a chat with nothing to transfer creates nothing.

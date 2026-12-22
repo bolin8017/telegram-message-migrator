@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Navigate, Outlet } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { getAuthStatus } from '../api/auth';
@@ -6,6 +7,7 @@ import { useAuthStore } from '../stores/authStore';
 import LoadingSpinner from './LoadingSpinner';
 
 export default function ProtectedRoute() {
+  const { t } = useTranslation();
   const setAccount = useAuthStore((s) => s.setAccount);
 
   const { data, isLoading, isError } = useQuery({
@@ -33,8 +35,8 @@ export default function ProtectedRoute() {
       <div className="flex items-center justify-center min-h-screen">
         <div className="alert alert-error max-w-md">
           <div>
-            <p className="font-medium">Connection error</p>
-            <p className="text-sm">Unable to verify session. Please refresh the page.</p>
+            <p className="font-medium">{t('auth.connectionError')}</p>
+            <p className="text-sm">{t('auth.cannotVerify')}</p>
           </div>
         </div>
       </div>

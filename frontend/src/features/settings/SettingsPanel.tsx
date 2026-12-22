@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { logout } from '../../api/auth';
 import { deleteUserData } from '../../api/user';
@@ -18,6 +19,7 @@ function AccountRow({
   label: string;
   accountKey: AccountKey;
 }) {
+  const { t } = useTranslation();
   const info = useAuthStore((s) =>
     accountKey === 'account_a' ? s.accountA : s.accountB,
   );
@@ -36,7 +38,7 @@ function AccountRow({
       if (err instanceof ApiError) {
         setError(err.detail);
       } else {
-        setError('Logout failed. Please try again.');
+        setError(t('settings.logoutFailed'));
       }
     } finally {
       setLoading(false);
@@ -58,7 +60,7 @@ function AccountRow({
               {info.name} &middot; {info.phone}
             </p>
           ) : (
-            <p className="text-sm text-base-content/50">Not logged in</p>
+            <p className="text-sm text-base-content/50">{t('common.notLoggedIn')}</p>
           )}
         </div>
       </div>
@@ -74,7 +76,7 @@ function AccountRow({
             {loading && (
               <span className="loading loading-spinner loading-xs" />
             )}
-            Logout
+            {t('settings.logout')}
           </button>
         )}
       </div>
@@ -85,20 +87,21 @@ function AccountRow({
 // ── Theme Section ────────────────────────────────────
 
 function ThemeSection() {
+  const { t } = useTranslation();
   const { theme, toggle } = useTheme();
 
   return (
     <div className="flex items-center justify-between">
       <div>
-        <span className="font-medium">Theme</span>
-        <p className="text-sm text-base-content/70 capitalize">{theme}</p>
+        <span className="font-medium">{t('settings.theme')}</span>
+        <p className="text-sm text-base-content/70">{t(theme === 'dark' ? 'settings.dark' : 'settings.light')}</p>
       </div>
       <label className="swap swap-rotate">
         <input
           type="checkbox"
           checked={theme === 'dark'}
           onChange={toggle}
-          aria-label="Toggle theme"
+          aria-label={t('common.toggleTheme')}
         />
 
         {/* Sun icon — shown when dark (checked) */}
@@ -126,6 +129,7 @@ function ThemeSection() {
 // ── Danger Zone Section ──────────────────────────────
 
 function DangerZone() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const authReset = useAuthStore((s) => s.reset);
   const transferReset = useTransferStore((s) => s.reset);
@@ -162,7 +166,7 @@ function DangerZone() {
       if (err instanceof ApiError) {
         setError(err.detail);
       } else {
-        setError('Failed to delete data. Please try again.');
+        setError(t('settings.deleteFailed'));
       }
     } finally {
       setLoading(false);
@@ -176,13 +180,13 @@ function DangerZone() {
       <div className="alert alert-error flex">
         <div className="flex w-full items-center justify-between">
           <div>
-            <h3 className="font-bold">Delete All My Data</h3>
+            <h3 className="font-bold">{t('settings.deleteAll')}</h3>
             <p className="text-sm">
-              Permanently remove all your data from this server.
+              {t('settings.deleteAllText')}
             </p>
           </div>
           <button className="btn btn-error btn-sm" onClick={openModal}>
-            Delete All My Data
+            {t('settings.deleteAll')}
           </button>
         </div>
       </div>
@@ -193,24 +197,24 @@ function DangerZone() {
         onClick={closeModal}
       >
         <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-          <h3 className="text-lg font-bold">Confirm Data Deletion</h3>
+          <h3 className="text-lg font-bold">{t('settings.confirmTitle')}</h3>
 
           <p className="py-4">
-            This will permanently delete all your data:
+            {t('settings.confirmText')}
           </p>
 
           <ul className="list-disc list-inside space-y-1 text-sm text-base-content/80 pb-4">
-            <li>Cancel active transfers</li>
-            <li>Stop live forwarding</li>
-            <li>Log out both Telegram accounts</li>
-            <li>Delete all stored credentials and sessions</li>
-            <li>Clear your browser session</li>
+            <li>{t('settings.effects.transfers')}</li>
+            <li>{t('settings.effects.live')}</li>
+            <li>{t('settings.effects.logout')}</li>
+            <li>{t('settings.effects.credentials')}</li>
+            <li>{t('settings.effects.browser')}</li>
           </ul>
 
           <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor="confirm-delete-input">
               <span className="text-sm text-base-content">
-                Type <strong>DELETE</strong> to confirm
+                <Trans i18nKey="settings.typeToConfirm" components={{ b: <strong /> }} />
               </span>
             </label>
             <input
@@ -237,7 +241,7 @@ function DangerZone() {
               onClick={closeModal}
               disabled={loading}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               className="btn btn-error"
@@ -247,7 +251,7 @@ function DangerZone() {
               {loading && (
                 <span className="loading loading-spinner loading-sm" />
               )}
-              Confirm Delete
+              {t('settings.confirm')}
             </button>
           </div>
         </div>
@@ -259,16 +263,17 @@ function DangerZone() {
 // ── Main Panel ───────────────────────────────────────
 
 export default function SettingsPanel() {
+  const { t } = useTranslation();
   return (
     <div className="space-y-8">
       {/* Session Info */}
       <section>
-        <h2 className="text-lg font-semibold mb-3">Account Sessions</h2>
+        <h2 className="text-lg font-semibold mb-3">{t('settings.sessions')}</h2>
         <div className="card bg-base-200">
           <div className="card-body py-3 divide-y divide-base-300">
-            <AccountRow label="Account A (Source)" accountKey="account_a" />
+            <AccountRow label={t('login.accountA')} accountKey="account_a" />
             <AccountRow
-              label="Account B (Destination)"
+              label={t('login.accountB')}
               accountKey="account_b"
             />
           </div>
@@ -277,7 +282,7 @@ export default function SettingsPanel() {
 
       {/* Theme */}
       <section>
-        <h2 className="text-lg font-semibold mb-3">Appearance</h2>
+        <h2 className="text-lg font-semibold mb-3">{t('settings.appearance')}</h2>
         <div className="card bg-base-200">
           <div className="card-body py-4">
             <ThemeSection />
@@ -287,7 +292,7 @@ export default function SettingsPanel() {
 
       {/* Danger Zone */}
       <section>
-        <h2 className="text-lg font-semibold mb-3">Danger Zone</h2>
+        <h2 className="text-lg font-semibold mb-3">{t('settings.danger')}</h2>
         <DangerZone />
       </section>
     </div>

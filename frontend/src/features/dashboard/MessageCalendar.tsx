@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
 import { DayPicker } from 'react-day-picker';
+import { enUS, zhTW } from 'react-day-picker/locale';
+import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { getMessageDates, getDateRange } from '../../api/chats';
 import { userTimeZone } from '../../utils/localDay';
@@ -25,6 +27,7 @@ export default function MessageCalendar({
   onSelect,
   disabled = false,
 }: MessageCalendarProps) {
+  const { t, i18n } = useTranslation();
   const year = month.getFullYear();
   const monthNum = month.getMonth() + 1;
   // The calendar shows the user's own days, so the server counts them in this zone.
@@ -67,6 +70,7 @@ export default function MessageCalendar({
         </div>
       )}
       <DayPicker
+        locale={i18n.language === 'zh-TW' ? zhTW : enUS}
         mode="range"
         selected={selected}
         onSelect={(range) => onSelect({ from: range?.from, to: range?.to })}
@@ -87,7 +91,7 @@ export default function MessageCalendar({
           onClick={() => onSelect({ from: undefined, to: undefined })}
           disabled={disabled}
         >
-          Clear date range
+          {t('calendar.clear')}
         </button>
       )}
     </div>

@@ -119,6 +119,7 @@ telegram-message-migrator/
 - State: Zustand for global state, React Query for server state
 - Styling: Tailwind CSS 4 + daisyUI 5. Both are configured in `src/index.css` (`@plugin "daisyui"`); there is no `tailwind.config.*`. Form fields use plain `input` / `select` (bordered by default) inside a `flex flex-col gap-1.5` wrapper; daisyUI 4's `form-control`, `label-text` and `*-bordered` classes no longer exist
 - Routing: React Router v8 (declarative `BrowserRouter` API, imported from `react-router`)
+- Texts: react-i18next, English and Traditional Chinese (`src/i18n/en.ts`, `zh-TW.ts`; same keys, checked by the compiler). No literal text in components. The server answers in English and `serverText()` translates it by its exact text, so a new or changed `HTTPException` detail or error reason needs an entry in `src/i18n/serverMessages.zh-TW.json` (`tests/test_server_messages.py` fails without it)
 - Testing: Vitest + Testing Library
 - Path alias: `@/*` maps to `./src/*`
 - Vite dev server proxies `/api` and `/health` to FastAPI at `:8000`

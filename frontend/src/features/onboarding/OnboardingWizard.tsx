@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { getAuthStatus } from '../../api/auth';
 import { useAuthStore } from '../../stores/authStore';
@@ -9,8 +10,8 @@ import CredentialsStep from './CredentialsStep';
 import LoginStep from './LoginStep';
 import CompleteStep from './CompleteStep';
 
-const multiUserSteps = ['Welcome', 'API Credentials', 'Login A', 'Login B', 'Complete'];
-const singleUserSteps = ['Welcome', 'Login A', 'Login B', 'Complete'];
+const multiUserSteps = ['steps.welcome', 'steps.credentials', 'steps.loginA', 'steps.loginB', 'steps.complete'] as const;
+const singleUserSteps = ['steps.welcome', 'steps.loginA', 'steps.loginB', 'steps.complete'] as const;
 
 /** Detect single-user mode via GET /api/setup/mode. Falls back to multi-user (false) on error. */
 async function detectSingleUserMode(): Promise<boolean> {
@@ -29,6 +30,7 @@ async function detectSingleUserMode(): Promise<boolean> {
 }
 
 export default function OnboardingWizard() {
+  const { t } = useTranslation();
   const step = useUiStore((s) => s.onboardingStep);
   const setStep = useUiStore((s) => s.setOnboardingStep);
   const setAccount = useAuthStore((s) => s.setAccount);
@@ -80,14 +82,14 @@ export default function OnboardingWizard() {
     return <div className="flex justify-center p-8"><span className="loading loading-spinner loading-lg" /></div>;
   }
 
-  const stepNames = singleUser ? singleUserSteps : multiUserSteps;
+  const stepNames = (singleUser ? singleUserSteps : multiUserSteps).map((key) => t(key));
 
   if (singleUser) {
     return (
       <div className="card bg-base-100 shadow-xl">
         <div className="card-body">
           <StepIndicator steps={stepNames} current={step} />
-          {step === 0 && <WelcomeStep onNext={() => setStep(1)} />}
+          {step === 0 && <WelcomeStep needsCredentials={false} onNext={() => setStep(1)} />}
           {step === 1 && <LoginStep account="account_a" onNext={() => setStep(2)} />}
           {step === 2 && <LoginStep account="account_b" onNext={() => setStep(3)} />}
           {step === 3 && <CompleteStep />}
@@ -100,7 +102,7 @@ export default function OnboardingWizard() {
     <div className="card bg-base-100 shadow-xl">
       <div className="card-body">
         <StepIndicator steps={stepNames} current={step} />
-        {step === 0 && <WelcomeStep onNext={() => setStep(1)} />}
+        {step === 0 && <WelcomeStep needsCredentials onNext={() => setStep(1)} />}
         {step === 1 && <CredentialsStep onNext={() => setStep(2)} />}
         {step === 2 && (
           <LoginStep account="account_a" onNext={() => setStep(3)} onChangeCredentials={() => setStep(1)} />

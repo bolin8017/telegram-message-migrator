@@ -1,9 +1,11 @@
+import { useTranslation } from 'react-i18next';
+import { serverText } from '../../i18n/serverText';
 import { useLiveStore } from '../../stores/liveStore';
 import { useSSE } from '../../hooks/useSSE';
 
-function formatTime(timestamp: number): string {
+function formatTime(timestamp: number, language: string): string {
   const date = new Date(timestamp);
-  return date.toLocaleTimeString(undefined, {
+  return date.toLocaleTimeString(language, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -11,12 +13,8 @@ function formatTime(timestamp: number): string {
   });
 }
 
-function truncate(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  return text.slice(0, maxLength) + '...';
-}
-
 export default function EventFeed() {
+  const { t, i18n } = useTranslation();
   const active = useLiveStore((s) => s.active);
   const events = useLiveStore((s) => s.events);
   const addEvent = useLiveStore((s) => s.addEvent);
@@ -46,8 +44,8 @@ export default function EventFeed() {
         type: 'error',
         data: {
           detail: retriesExhausted
-            ? 'Connection lost — please refresh the page'
-            : 'Connection lost — retrying…',
+            ? t('live.lost')
+            : t('live.retrying'),
         },
         timestamp: Date.now(),
       }),
@@ -58,11 +56,11 @@ export default function EventFeed() {
     return (
       <div className="card bg-base-100 shadow-xs">
         <div className="card-body">
-          <h2 className="card-title text-lg">Event Feed</h2>
+          <h2 className="card-title text-lg">{t('live.feed')}</h2>
           <div className="flex items-center justify-center py-8 text-base-content/50">
             {active
-              ? 'Waiting for messages...'
-              : 'No events yet. Start monitoring to see real-time messages.'}
+              ? t('live.waiting')
+              : t('live.noEvents')}
           </div>
         </div>
       </div>
@@ -73,20 +71,17 @@ export default function EventFeed() {
   return (
     <div className="card bg-base-100 shadow-xs">
       <div className="card-body">
-        <h2 className="card-title text-lg">Event Feed</h2>
+        <h2 className="card-title text-lg">{t('live.feed')}</h2>
         <div className="max-h-96 overflow-y-auto space-y-1">
           {events.map((event, index) => {
             const isError = event.type === 'error';
-            const senderName =
-              (event.data.sender_name as string | undefined) ?? '';
-            const textPreview =
-              (event.data.text as string | undefined) ?? '';
-            const mediaType =
-              (event.data.media_type as string | undefined) ?? '';
-            const errorDetail =
-              (event.data.detail as string | undefined) ??
-              (event.data.error as string | undefined) ??
-              'Unknown error';
+            const { message_id: id, status, reason, detail, error } = event.data as {
+              message_id?: number;
+              status?: string;
+              reason?: string;
+              detail?: string;
+              error?: string;
+            };
 
             return (
               <div
@@ -104,29 +99,17 @@ export default function EventFeed() {
 
                 {/* Timestamp */}
                 <span className="text-base-content/50 shrink-0 font-mono text-xs mt-0.5">
-                  {formatTime(event.timestamp)}
+                  {formatTime(event.timestamp, i18n.language)}
                 </span>
 
                 {/* Content */}
                 <div className="min-w-0 flex-1">
                   {isError ? (
-                    <span className="text-error">{errorDetail}</span>
+                    <span className="text-error">{serverText(detail ?? error ?? 'Unknown error')}</span>
+                  ) : status === 'skipped' ? (
+                    <span>{t('live.messageSkipped', { id, reason: serverText(reason ?? 'no reason given') })}</span>
                   ) : (
-                    <span>
-                      {senderName && (
-                        <span className="font-medium">{senderName}: </span>
-                      )}
-                      {textPreview
-                        ? truncate(textPreview, 120)
-                        : mediaType
-                          ? `[${mediaType}]`
-                          : '[message]'}
-                      {textPreview && mediaType && (
-                        <span className="text-base-content/50 ml-1">
-                          [{mediaType}]
-                        </span>
-                      )}
-                    </span>
+                    <span>{t('live.messageSent', { id })}</span>
                   )}
                 </div>
               </div>

@@ -1,6 +1,8 @@
+import { useTranslation } from 'react-i18next';
 import { useTheme } from '../hooks/useTheme';
 
 export default function ThemeToggle() {
+  const { t } = useTranslation();
   const { theme, toggle } = useTheme();
 
   return (
@@ -9,7 +11,7 @@ export default function ThemeToggle() {
         type="checkbox"
         checked={theme === 'dark'}
         onChange={toggle}
-        aria-label="Toggle theme"
+        aria-label={t('common.toggleTheme')}
       />
 
       {/* Sun icon — shown when dark (i.e. checked) */}

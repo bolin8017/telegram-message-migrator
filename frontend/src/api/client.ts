@@ -1,3 +1,6 @@
+import { serverText } from '../i18n/serverText';
+
+/** `detail` is the server's reason in the reader's language. */
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
@@ -37,7 +40,7 @@ export async function apiFetch<T>(
 
     throw new ApiError(
       response.status,
-      body.detail ?? 'Unknown error',
+      serverText(typeof body.detail === 'string' ? body.detail : 'Unknown error'),
       body.wait_seconds,
     );
   }

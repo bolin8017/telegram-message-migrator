@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { continueInterruptedJob, discardInterruptedJob } from '../../api/transfer';
 import type { InterruptedJob } from '../../types/api';
 
@@ -15,6 +16,7 @@ interface Props {
  * skipped.
  */
 export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: Props) {
+  const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,7 +27,7 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
       await action();
     } catch (err) {
       console.error('Interrupted transfer action failed:', err);
-      setError(err instanceof Error ? err.message : 'The request failed.');
+      setError(err instanceof Error ? err.message : t('interrupted.failed'));
     } finally {
       setBusy(false);
     }
@@ -33,13 +35,16 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
 
   const progress =
     job.total_messages > 0
-      ? `${job.transferred_count.toLocaleString()} of ${job.total_messages.toLocaleString()} messages had been transferred. Continue sends only the rest.`
-      : 'It had not transferred anything yet.';
+      ? t('interrupted.progress', {
+          done: job.transferred_count.toLocaleString(i18n.language),
+          total: job.total_messages.toLocaleString(i18n.language),
+        })
+      : t('interrupted.nothingYet');
 
   return (
     <div className="alert alert-warning mb-4 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center" role="status">
       <div className="flex-1">
-        <p className="font-semibold">A transfer was interrupted by a server restart</p>
+        <p className="font-semibold">{t('interrupted.title')}</p>
         <p className="text-sm">{progress}</p>
         {error && <p className="text-sm font-medium">{error}</p>}
       </div>
@@ -55,7 +60,7 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
             })
           }
         >
-          Discard
+          {t('interrupted.discard')}
         </button>
         <button
           type="button"
@@ -68,7 +73,7 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
             })
           }
         >
-          Continue
+          {t('interrupted.continue')}
         </button>
       </div>
     </div>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { sendCode, submitCode, submit2FA } from '../../api/auth';
 import { ApiError } from '../../api/client';
 import { useAuthStore } from '../../stores/authStore';
@@ -14,15 +15,13 @@ interface LoginStepProps {
   onChangeCredentials?: () => void;
 }
 
-const RATE_LIMITED = 'Too many attempts. Please wait a few minutes and try again.';
-const UNEXPECTED = 'An unexpected error occurred. Please try again.';
-
-const ACCOUNT_LABELS: Record<AccountKey, string> = {
-  account_a: 'Account A (Source)',
-  account_b: 'Account B (Destination)',
-};
+const ACCOUNT_LABELS = {
+  account_a: 'login.accountA',
+  account_b: 'login.accountB',
+} as const;
 
 export default function LoginStep({ account, onNext, onChangeCredentials }: LoginStepProps) {
+  const { t } = useTranslation();
   const [phase, setPhase] = useState<LoginPhase>('phone');
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
@@ -37,13 +36,13 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
   /** Show what went wrong. Returns the ApiError so callers can react to its status. */
   function reportError(err: unknown): ApiError | null {
     if (!(err instanceof ApiError)) {
-      setError(UNEXPECTED);
+      setError(t('common.unexpectedError'));
       return null;
     }
     if (err.status === 429 && err.waitSeconds) {
       setFloodWaitSeconds(err.waitSeconds);
     } else if (err.status === 429) {
-      setError(RATE_LIMITED);
+      setError(t('login.tooManyAttempts'));
     } else {
       // The server's own message says which input was wrong (phone number,
       // code, password, or the API credentials).
@@ -61,7 +60,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
       await sendCode(account, phone);
       setCode('');
       setPhase('code');
-      if (isResend) setNotice('A new code was sent. Codes sent earlier no longer work.');
+      if (isResend) setNotice(t('login.resent'));
     } catch (err) {
       reportError(err);
     } finally {
@@ -125,7 +124,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
     return (
       <div className="space-y-6">
         <div>
-          <h2 className="text-2xl font-bold">Login — {ACCOUNT_LABELS[account]}</h2>
+          <h2 className="text-2xl font-bold">{t('login.title', { account: t(ACCOUNT_LABELS[account]) })}</h2>
         </div>
         <FloodWaitTimer
           seconds={floodWaitSeconds}
@@ -138,11 +137,11 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-bold">Login — {ACCOUNT_LABELS[account]}</h2>
+        <h2 className="text-2xl font-bold">{t('login.title', { account: t(ACCOUNT_LABELS[account]) })}</h2>
         <p className="mt-1 text-base-content/70">
-          {phase === 'phone' && 'Enter the phone number for this Telegram account.'}
-          {phase === 'code' && 'Enter the code sent to your Telegram app.'}
-          {phase === '2fa' && 'Enter your two-factor authentication password.'}
+          {phase === 'phone' && t('login.enterPhone')}
+          {phase === 'code' && t('login.enterCode')}
+          {phase === '2fa' && t('login.enterPassword')}
         </p>
       </div>
 
@@ -162,7 +161,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
         <form onSubmit={handleSendCode} className="space-y-4">
           <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor={`phone-${account}`}>
-              <span className="text-sm text-base-content">Phone Number</span>
+              <span className="text-sm text-base-content">{t('login.phone')}</span>
             </label>
             <input
               id={`phone-${account}`}
@@ -179,14 +178,14 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
           <div className="card-actions justify-between items-center pt-2">
             {onChangeCredentials ? (
               <button type="button" className="btn btn-ghost btn-sm" onClick={onChangeCredentials} disabled={loading}>
-                Change API credentials
+                {t('login.changeCredentials')}
               </button>
             ) : (
               <span />
             )}
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading && <span className="loading loading-spinner loading-sm" />}
-              Send Code
+              {t('login.sendCode')}
             </button>
           </div>
         </form>
@@ -196,7 +195,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
         <form onSubmit={handleSubmitCode} className="space-y-4">
           <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor={`code-${account}`}>
-              <span className="text-sm text-base-content">Verification Code</span>
+              <span className="text-sm text-base-content">{t('login.code')}</span>
             </label>
             <input
               id={`code-${account}`}
@@ -212,19 +211,19 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
               required
             />
           </div>
-          <p className="text-sm text-base-content/60">Code sent to {phone}.</p>
+          <p className="text-sm text-base-content/60">{t('login.codeSentTo', { phone })}</p>
           <div className="card-actions justify-between items-center pt-2">
             <div className="flex gap-1">
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => void requestCode(true)} disabled={loading}>
-                Resend code
+                {t('login.resend')}
               </button>
               <button type="button" className="btn btn-ghost btn-sm" onClick={backToPhone} disabled={loading}>
-                Use a different number
+                {t('login.otherNumber')}
               </button>
             </div>
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading && <span className="loading loading-spinner loading-sm" />}
-              Verify Code
+              {t('login.verifyCode')}
             </button>
           </div>
         </form>
@@ -234,7 +233,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
         <form onSubmit={handleSubmit2FA} className="space-y-4">
           <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor={`password-${account}`}>
-              <span className="text-sm text-base-content">2FA Password</span>
+              <span className="text-sm text-base-content">{t('login.password')}</span>
             </label>
             <input
               id={`password-${account}`}
@@ -248,11 +247,11 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
           </div>
           <div className="card-actions justify-between items-center pt-2">
             <button type="button" className="btn btn-ghost btn-sm" onClick={backToPhone} disabled={loading}>
-              Start over
+              {t('login.startOver')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading && <span className="loading loading-spinner loading-sm" />}
-              Submit Password
+              {t('login.submitPassword')}
             </button>
           </div>
         </form>

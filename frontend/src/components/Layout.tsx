@@ -1,16 +1,19 @@
+import { useTranslation } from 'react-i18next';
 import { NavLink, Outlet } from 'react-router';
 import { useAuthStore } from '../stores/authStore';
 import { useUiStore } from '../stores/uiStore';
+import LanguageSelect from './LanguageSelect';
 import ThemeToggle from './ThemeToggle';
 import AccountBadge from './AccountBadge';
 
 const navLinks = [
-  { to: '/dashboard', label: 'Dashboard' },
-  { to: '/live', label: 'Live' },
-  { to: '/settings', label: 'Settings' },
+  { to: '/dashboard', label: 'nav.dashboard' },
+  { to: '/live', label: 'nav.live' },
+  { to: '/settings', label: 'nav.settings' },
 ] as const;
 
 function NavItems({ onClick }: { onClick?: () => void }) {
+  const { t } = useTranslation();
   return (
     <>
       {navLinks.map(({ to, label }) => (
@@ -22,7 +25,7 @@ function NavItems({ onClick }: { onClick?: () => void }) {
               isActive ? 'menu-active font-semibold' : ''
             }
           >
-            {label}
+            {t(label)}
           </NavLink>
         </li>
       ))}
@@ -31,6 +34,7 @@ function NavItems({ onClick }: { onClick?: () => void }) {
 }
 
 export default function Layout() {
+  const { t } = useTranslation();
   const accountA = useAuthStore((s) => s.accountA);
   const accountB = useAuthStore((s) => s.accountB);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
@@ -56,7 +60,7 @@ export default function Layout() {
             <label
               htmlFor={drawerId}
               className="btn btn-square btn-ghost drawer-button"
-              aria-label="Open navigation"
+              aria-label={t('nav.open')}
             >
               <svg
                 xmlns="http://www.w3.org/2000/svg"
@@ -77,7 +81,8 @@ export default function Layout() {
           <div className="flex-1">
             <span className="text-lg font-bold px-2">TG Migrator</span>
           </div>
-          <div className="flex-none">
+          <div className="flex-none flex items-center">
+            <LanguageSelect />
             <ThemeToggle />
           </div>
         </div>
@@ -93,7 +98,7 @@ export default function Layout() {
         <label
           htmlFor={drawerId}
           className="drawer-overlay"
-          aria-label="Close navigation"
+          aria-label={t('nav.close')}
         />
         <aside className="bg-base-200 min-h-full w-64 flex flex-col">
           {/* Logo */}
@@ -108,6 +113,10 @@ export default function Layout() {
           <ul className="menu menu-md w-full flex-1 px-2">
             <NavItems onClick={() => setSidebarOpen(false)} />
           </ul>
+
+          <div className="hidden lg:block px-4 pb-3">
+            <LanguageSelect />
+          </div>
 
           {/* Account badges */}
           <div className="p-4 flex flex-wrap gap-2 border-t border-base-300">

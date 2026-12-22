@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import {
   pauseJob,
   resumeJob,
@@ -9,34 +10,35 @@ import {
 import { useTransferStore, type BackendProgress, type TransferIssue } from '../../stores/transferStore';
 import { useSSE } from '../../hooks/useSSE';
 import { markJobDismissed } from './dismissedJob';
+import { serverText } from '../../i18n/serverText';
 import { formatLocalTime } from '../../utils/duration';
 import FloodWaitTimer from '../../components/FloodWaitTimer';
 import type { TransferStatus as TransferStatusType } from '../../types/api';
 
 const TERMINAL_EVENTS = ['job_completed', 'job_failed', 'job_cancelled'] as const;
 
-/** What the engine is doing with each message; it can differ from what was asked for. */
-const MODE_LABELS: Record<string, string> = {
-  forward: 'Forwarding (keeps the original sender)',
-  relay_forward: 'Forwarding through a relay group (the destination account cannot see the source chat)',
-  copy: 'Copying as new messages',
-};
+/** What the engine can be doing with each message; it can differ from what was asked for. */
+const MODES = ['forward', 'relay_forward', 'copy'] as const;
 
 function IssueList({ issues, count }: { issues: TransferIssue[]; count: number }) {
+  const { t } = useTranslation();
   if (count === 0) return null;
   return (
     <details className="collapse collapse-arrow bg-base-200">
       <summary className="collapse-title text-sm font-medium">
-        {count === 1 ? '1 message was not transferred' : `${count.toLocaleString()} messages were not transferred`}
+        {t('progress.issues', { count })}
       </summary>
       <div className="collapse-content text-sm">
         {count > issues.length && (
-          <p className="text-base-content/60 mb-1">Showing the most recent {issues.length}.</p>
+          <p className="text-base-content/60 mb-1">{t('progress.issuesShown', { count: issues.length })}</p>
         )}
         <ul className="space-y-0.5 max-h-48 overflow-y-auto">
           {issues.map((issue) => (
             <li key={`${issue.messageId}-${issue.kind}`}>
-              #{issue.messageId} {issue.kind}: {issue.reason}
+              {t(issue.kind === 'skipped' ? 'progress.issueSkipped' : 'progress.issueFailed', {
+                id: issue.messageId,
+                reason: serverText(issue.reason),
+              })}
             </li>
           ))}
         </ul>
@@ -52,6 +54,7 @@ function formatTime(totalSeconds: number): string {
 }
 
 export default function TransferProgress() {
+  const { t, i18n } = useTranslation();
   const jobId = useTransferStore((s) => s.jobId);
   const status = useTransferStore((s) => s.status);
   const totalMessages = useTransferStore((s) => s.totalMessages);
@@ -266,6 +269,9 @@ export default function TransferProgress() {
     },
   });
 
+  const number = (value: number) => value.toLocaleString(i18n.language);
+  const currentMode = MODES.find((known) => known === mode);
+
   // ── Derived state ────────────────────────────────────
   const isTerminal =
     status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -274,7 +280,7 @@ export default function TransferProgress() {
   // A second run of the same transfer skips what the first one sent.
   const alreadyTransferredNote =
     alreadyTransferredCount > 0
-      ? `${alreadyTransferredCount.toLocaleString()} ${alreadyTransferredCount === 1 ? 'message was' : 'messages were'} already transferred by an earlier job and are not sent again.`
+      ? t('progress.already', { count: alreadyTransferredCount })
       : '';
   const nothingLeftToSend =
     alreadyTransferredCount > 0 && transferredCount === 0 && failedCount === 0 && skippedCount === alreadyTransferredCount;
@@ -288,25 +294,28 @@ export default function TransferProgress() {
   return (
     <div className="card bg-base-100 shadow-xs">
       <div className="card-body">
-        <h2 className="card-title text-lg">Transfer Progress</h2>
+        <h2 className="card-title text-lg">{t('progress.title')}</h2>
 
         {/* ── Terminal states ────────────────────────── */}
         {status === 'completed' && (
           <div className="alert alert-success">
             {nothingLeftToSend ? (
               <div>
-                <p className="font-medium">Nothing left to send</p>
+                <p className="font-medium">{t('progress.nothingLeft')}</p>
                 <p className="text-sm">
-                  All {alreadyTransferredCount.toLocaleString()} messages in this range were already transferred by
-                  an earlier job.
+                  {t('progress.allDone', { count: alreadyTransferredCount })}
                 </p>
               </div>
             ) : (
               <div>
-                <p className="font-medium">Transfer completed!</p>
+                <p className="font-medium">{t('progress.completed')}</p>
                 <p className="text-sm">
-                  {transferredCount.toLocaleString()} transferred, {failedCount}{' '}
-                  failed, {skippedCount} skipped in {formatTime(elapsedSeconds)}
+                  {t('progress.summary', {
+                    transferred: number(transferredCount),
+                    failed: number(failedCount),
+                    skipped: number(skippedCount),
+                    time: formatTime(elapsedSeconds),
+                  })}
                 </p>
                 {alreadyTransferredNote && <p className="text-sm">{alreadyTransferredNote}</p>}
               </div>
@@ -318,12 +327,12 @@ export default function TransferProgress() {
           <div className="alert alert-warning" role="alert">
             <div>
               <p className="font-medium">
-                Not everything was transferred: {remainingCount.toLocaleString()} newer messages are left.
+                {t('progress.leftOver', { count: remainingCount })}
               </p>
               <p className="text-sm">
-                This job reached the server&apos;s per-job message limit. To continue, start another
-                transfer of the same chat
-                {remainingFrom ? ` with the date range starting ${remainingFrom}` : ''}.
+                {remainingFrom
+                  ? t('progress.leftOverWhyFrom', { date: remainingFrom })
+                  : t('progress.leftOverWhy')}
               </p>
             </div>
           </div>
@@ -332,15 +341,15 @@ export default function TransferProgress() {
         {status === 'failed' && (
           <div className="alert alert-error">
             <div>
-              <p className="font-medium">Transfer failed</p>
-              {lastError && <p className="text-sm">{lastError}</p>}
-              {lastError?.includes('session expired') && (
+              <p className="font-medium">{t('progress.failed')}</p>
+              {lastError && <p className="text-sm">{serverText(lastError)}</p>}
+              {lastError && /session expired|re-login required/.test(lastError) && (
                 <p className="text-sm font-medium">
-                  Please re-login from the account settings to continue.
+                  {t('progress.relogin')}
                 </p>
               )}
               <p className="text-sm">
-                {transferredCount.toLocaleString()} transferred before failure
+                {t('progress.beforeFailure', { count: transferredCount })}
               </p>
             </div>
           </div>
@@ -349,10 +358,9 @@ export default function TransferProgress() {
         {status === 'cancelled' && (
           <div className="alert alert-warning">
             <div>
-              <p className="font-medium">Transfer cancelled</p>
+              <p className="font-medium">{t('progress.cancelled')}</p>
               <p className="text-sm">
-                {transferredCount.toLocaleString()} transferred before
-                cancellation
+                {t('progress.beforeCancel', { count: transferredCount })}
               </p>
             </div>
           </div>
@@ -370,7 +378,7 @@ export default function TransferProgress() {
                 reset();
               }}
             >
-              New Transfer
+              {t('progress.newTransfer')}
             </button>
           </div>
         )}
@@ -382,7 +390,7 @@ export default function TransferProgress() {
               /* The job reads the whole range once before it sends anything. */
               <div className="flex items-center gap-2 text-sm text-base-content/80">
                 <span className="loading loading-spinner loading-sm" />
-                Reading the source chat to plan the transfer. Long chats take a few minutes.
+                {t('progress.planning')}
               </div>
             ) : (
               <>
@@ -396,19 +404,24 @@ export default function TransferProgress() {
 
                 {/* Stats row */}
                 <div className="text-sm text-base-content/80">
-                  <span ref={countRef}>{transferredCount}</span> /{' '}
-                  {totalMessages.toLocaleString()} transferred, {failedCount}{' '}
-                  failed, {skippedCount} skipped
+                  <span ref={countRef}>{transferredCount}</span>
+                  {t('progress.counts', {
+                    total: number(totalMessages),
+                    failed: number(failedCount),
+                    skipped: number(skippedCount),
+                  })}
                 </div>
 
                 {/* Time info */}
                 <div className="text-sm text-base-content/60 flex gap-4">
-                  <span>Elapsed: {formatTime(elapsedSeconds)}</span>
+                  <span>{t('progress.elapsed', { time: formatTime(elapsedSeconds) })}</span>
                   <span>
-                    ETA:{' '}
-                    {estimatedRemainingSeconds != null
-                      ? formatTime(estimatedRemainingSeconds)
-                      : 'calculating...'}
+                    {t('progress.eta', {
+                      time:
+                        estimatedRemainingSeconds != null
+                          ? formatTime(estimatedRemainingSeconds)
+                          : t('progress.calculating'),
+                    })}
                   </span>
                 </div>
               </>
@@ -419,15 +432,17 @@ export default function TransferProgress() {
             )}
 
             {/* How messages are being transferred (can differ from what was asked for) */}
-            {mode && MODE_LABELS[mode] && (
-              <div className="text-sm text-base-content/60">{MODE_LABELS[mode]}</div>
+            {currentMode && (
+              <div className="text-sm text-base-content/60">{t(`progress.modes.${currentMode}`)}</div>
             )}
 
             {/* File in transit (copy mode) */}
             {fileProgress && (
               <div className="text-sm text-base-content/80">
-                {fileProgress.phase === 'upload' ? 'Uploading' : 'Downloading'} file: {fileProgress.percent}% of{' '}
-                {fileProgress.sizeMb} MB
+                {t(fileProgress.phase === 'upload' ? 'progress.uploading' : 'progress.downloading', {
+                  percent: fileProgress.percent,
+                  size: fileProgress.sizeMb,
+                })}
               </div>
             )}
 
@@ -443,20 +458,20 @@ export default function TransferProgress() {
 
             {isReconnecting && (
               <div className="alert alert-warning text-sm" role="status">
-                The server lost its connection to Telegram. The transfer continues by itself once it is back.
+                {t('progress.reconnecting')}
               </div>
             )}
 
             {/* Waiting at the daily cap */}
             {dailyCapResumeAt && (
               <div className="alert alert-info text-sm" role="status">
-                Daily message cap reached. The job continues by itself on {formatLocalTime(dailyCapResumeAt)}.
+                {t('progress.dailyCap', { time: formatLocalTime(dailyCapResumeAt) })}
               </div>
             )}
 
             {/* Last error (non-terminal) */}
             {lastError && (
-              <div className="alert alert-error text-sm">{lastError}</div>
+              <div className="alert alert-error text-sm">{serverText(lastError)}</div>
             )}
 
             {/* Controls */}
@@ -471,7 +486,7 @@ export default function TransferProgress() {
                   {pauseMutation.isPending && (
                     <span className="loading loading-spinner loading-xs" />
                   )}
-                  Pause
+                  {t('progress.pause')}
                 </button>
               )}
 
@@ -485,7 +500,7 @@ export default function TransferProgress() {
                   {resumeMutation.isPending && (
                     <span className="loading loading-spinner loading-xs" />
                   )}
-                  Resume
+                  {t('progress.resume')}
                 </button>
               )}
 
@@ -495,7 +510,7 @@ export default function TransferProgress() {
                 onClick={() => setShowCancelModal(true)}
                 disabled={cancelMutation.isPending}
               >
-                Cancel Transfer
+                {t('progress.cancel')}
               </button>
             </div>
           </>
@@ -509,11 +524,9 @@ export default function TransferProgress() {
         onClose={() => setShowCancelModal(false)}
       >
         <div className="modal-box">
-          <h3 className="font-bold text-lg">Cancel Transfer?</h3>
+          <h3 className="font-bold text-lg">{t('progress.cancelTitle')}</h3>
           <p className="py-4">
-            Are you sure you want to cancel the current transfer? This action
-            cannot be undone. {transferredCount.toLocaleString()} messages have
-            been transferred so far.
+            {t('progress.cancelText', { count: transferredCount })}
           </p>
           <div className="modal-action">
             <button
@@ -522,7 +535,7 @@ export default function TransferProgress() {
               onClick={() => setShowCancelModal(false)}
               disabled={cancelMutation.isPending}
             >
-              Keep Running
+              {t('progress.keepRunning')}
             </button>
             <button
               type="button"
@@ -533,12 +546,12 @@ export default function TransferProgress() {
               {cancelMutation.isPending && (
                 <span className="loading loading-spinner loading-sm" />
               )}
-              Cancel Transfer
+              {t('progress.cancel')}
             </button>
           </div>
         </div>
         <form method="dialog" className="modal-backdrop">
-          <button type="submit">close</button>
+          <button type="submit">{t('common.close')}</button>
         </form>
       </dialog>
     </div>

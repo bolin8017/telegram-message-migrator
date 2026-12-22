@@ -22,6 +22,7 @@ from .database import (
     get_done_msg_ids_for_route,
     get_processed_msg_ids,
     get_recent_sends,
+    is_transfer_destination,
     record_message,
     set_transfer_destination,
     set_transfer_route,
@@ -33,6 +34,7 @@ from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_messages, is_file
 from .models import TargetType, TransferJobCreate, TransferProgress, TransferStatus
 from .rate_limiter import RateLimiter
+from .telegram_client import connect, opposite_account
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +55,25 @@ _GONE = "Message ID invalid or deleted"
 # Waiting for a lost connection: seconds between attempts, doubling up to the maximum.
 _RECONNECT_DELAY = 5
 _RECONNECT_DELAY_MAX = 300
-_CONNECT_TIMEOUT = 10
+# A connection lost again within this many seconds counts as the same outage: the delay goes on growing.
+_STABLE_AFTER = 60
 
 # Copy mode reads message objects again in id ranges of this many planned
 # messages, so at most this many are in memory at a time.
 _COPY_WINDOW = 200
 
+# The file must be asked for again: what a message says about its files is valid for a while only.
+_REFERENCE_ERRORS = (
+    tg_errors.FileReferenceExpiredError,
+    tg_errors.FileReferenceInvalidError,
+    tg_errors.FileReferenceEmptyError,
+)
+
 _TITLE_LIMIT = 128  # Telegram's limit for the name of a group or channel
+
+_MAX_ATTEMPTS = 3  # of a request that fails for a reason that may pass
+
+_RECENT_CHATS = 50  # how far down the chat list a chat created a moment ago is looked for (pinned chats come first)
 
 _ALBUM_LIMIT = 10  # Telegram's limit of photos, videos or files in one album
 
@@ -210,6 +224,8 @@ class TransferEngine(EventBroadcaster):
         self._effective_mode: str = "forward"
         # The relay group as the source and as the destination account see it.
         self._relay_source = None
+        self._restored_at = float("-inf")  # time.monotonic() when a lost connection was last back
+        self._reconnect_delay = _RECONNECT_DELAY
         self._relay_dest = None
         self._pending_relay_ids: list[int] = []
         self._clients: tuple = ()  # the source and the destination account's client
@@ -508,8 +524,6 @@ class TransferEngine(EventBroadcaster):
 
         try:
             cfg = self.config
-            from .telegram_client import opposite_account
-
             source_account = cfg.source_account
             target_account = opposite_account(source_account)
             source_client = self._session_manager.get_client(source_account)
@@ -720,12 +734,18 @@ class TransferEngine(EventBroadcaster):
         request = functions.channels.CreateChannelRequest(
             title=(title or "Telegram chat")[:_TITLE_LIMIT], about="", broadcast=broadcast, megagroup=not broadcast
         )
+        asked_at = datetime.now(UTC)
+        unanswered = 0  # requests that ended without saying whether the chat was created
         while True:
             # Like a message being sent: a cancel waits until the new chat is on
             # record, or the next job would create another one.
             self._in_transfer = True
             try:
-                chat = (await dest_client(request)).chats[0]
+                chat = (
+                    await self._find_unrecorded_chat(db, dest_client, request.title, asked_at) if unanswered else None
+                )
+                if chat is None:
+                    chat = (await dest_client(request)).chats[0]
                 if self._persist_checkpoints:
                     chat_id = utils.get_peer_id(chat)
                     await set_transfer_destination(db, self.job_id, chat_id)
@@ -733,14 +753,37 @@ class TransferEngine(EventBroadcaster):
                 return chat
             except tg_errors.FloodWaitError as exc:
                 flood = exc
+            except (OSError, tg_errors.RPCError) as exc:
+                if classify(exc)[0] != Strategy.retry:
+                    raise
+                flood = None
+                if not await self._restore_connection():
+                    unanswered += 1
+                    if unanswered == _MAX_ATTEMPTS:
+                        raise
+                    await self._sleep(2**unanswered)
+                unanswered = max(unanswered, 1)
             finally:
                 self._in_transfer = False
-            # Telegram limits how many chats an account may create; the wait can be hours.
-            self._give_slot()
-            await self._wait_out_flood(flood)
-            await self._take_slot()
+            if flood is not None:
+                # Telegram limits how many chats an account may create; the wait can be hours.
+                self._give_slot()
+                await self._wait_out_flood(flood)
+                await self._take_slot()
             if self._cancelled:
                 raise asyncio.CancelledError
+
+    async def _find_unrecorded_chat(self, db, dest_client, title: str, since: datetime):
+        """The chat that a request without an answer created after all, or None."""
+        since -= timedelta(minutes=5)  # this server's clock may differ from Telegram's
+        async for dialog in dest_client.iter_dialogs(limit=_RECENT_CHATS):
+            chat = dialog.entity
+            if not isinstance(chat, types.Channel) or not chat.creator or chat.title != title or chat.date < since:
+                continue
+            # Another chat of the same name may have got its own just before.
+            if db is None or not await is_transfer_destination(db, utils.get_peer_id(chat)):
+                return chat
+        return None
 
     async def _use_relay_group(self) -> bool:
         """Get the relay group, creating it if needed. False if this job has to do without one."""
@@ -773,6 +816,9 @@ class TransferEngine(EventBroadcaster):
         outlast an outage longer than that.
 
         Returns False if no connection was down: the error had another cause.
+
+        Raises:
+            CancelledError: The job was cancelled before the connection was back.
         """
         down = [client for client in self._clients if not client.is_connected()]
         if not down:
@@ -780,18 +826,32 @@ class TransferEngine(EventBroadcaster):
         logger.warning("Connection to Telegram lost, waiting for it")
         self.progress.is_reconnecting = True
         await self._broadcast("progress", self.progress.model_dump())
-        delay = _RECONNECT_DELAY
+        if time.monotonic() - self._restored_at > _STABLE_AFTER:
+            self._reconnect_delay = _RECONNECT_DELAY
+        else:
+            await self._sleep_before_reconnect()
         for client in down:
             while not self._cancelled and not client.is_connected():
                 try:
-                    await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-                except OSError as exc:  # includes ConnectionError and TimeoutError
-                    logger.info("Still no connection to Telegram (%s), next attempt in %d s", exc, delay)
-                    await self._sleep(delay)
-                    delay = min(delay * 2, _RECONNECT_DELAY_MAX)
+                    await connect(client)
+                except (OSError, tg_errors.RPCError) as exc:
+                    if classify(exc)[0] == Strategy.fail:
+                        raise  # logged out, for example: trying again does not help
+                    logger.info(
+                        "Still no connection to Telegram (%s), next attempt in %d s", exc, self._reconnect_delay
+                    )
+                    await self._sleep_before_reconnect()
         self.progress.is_reconnecting = False
+        if self._cancelled:
+            raise asyncio.CancelledError
+        self._restored_at = time.monotonic()
+        self._forget_window()
         await self._broadcast("progress", self.progress.model_dump())
         return True
+
+    async def _sleep_before_reconnect(self) -> None:
+        await self._sleep(self._reconnect_delay)
+        self._reconnect_delay = min(self._reconnect_delay * 2, _RECONNECT_DELAY_MAX)
 
     async def _wait_out_flood(self, exc: tg_errors.FloodError) -> None:
         """Tell subscribers about a FloodWait and sleep through it (wakes on cancel)."""
@@ -899,15 +959,7 @@ class TransferEngine(EventBroadcaster):
         msg_id = plan.ids[index]
         if msg_id not in self._window_ids:
             wanted = plan.ids[index : index + _COPY_WINDOW]
-            while True:
-                try:
-                    found = await self._read_range(source_client, self._source_entity_a, wanted[0], wanted[-1])
-                    break
-                except tg_errors.FloodWaitError as exc:
-                    await self._wait_out_flood(exc)
-                except OSError:
-                    if not await self._restore_connection():
-                        raise
+            found = await self._read_source(source_client, wanted[0], wanted[-1])
             self._window_ids = set(wanted)
             self._window = {found_id: msg for found_id, msg in found.items() if found_id in self._window_ids}
         return self._window.get(msg_id)
@@ -916,6 +968,17 @@ class TransferEngine(EventBroadcaster):
         """Read messages again before copying them: a file reference in them expires after a while."""
         self._window = {}
         self._window_ids = set()
+
+    async def _read_source(self, source_client, first_id: int, last_id: int) -> dict[int, object]:
+        """Messages of the source chat by id, waiting out a FloodWait or lost connection."""
+        while True:
+            try:
+                return await self._read_range(source_client, self._source_entity_a, first_id, last_id)
+            except tg_errors.FloodWaitError as exc:
+                await self._wait_out_flood(exc)
+            except OSError:
+                if not await self._restore_connection():
+                    raise
 
     @staticmethod
     async def _read_range(client, chat, first_id: int, last_id: int) -> dict[int, object]:
@@ -990,8 +1053,7 @@ class TransferEngine(EventBroadcaster):
         and are only needed (and only given) in copy mode.
         """
         mode = self._effective_mode
-        max_attempts = 3
-        attempt = 0  # failed attempts that count against max_attempts; waiting out a FloodWait is not one
+        attempt = 0  # failed attempts that count against _MAX_ATTEMPTS; waiting out a FloodWait is not one
         reply_to = await self._reply_target(db, msgs[0]) if msgs else None
         while True:
             try:
@@ -1039,8 +1101,12 @@ class TransferEngine(EventBroadcaster):
                     reply_to = None  # the copy it replied to was deleted; send it without the reply
                     continue
 
+                outdated = isinstance(exc, _REFERENCE_ERRORS)
                 if isinstance(exc, OSError):
-                    await self._restore_connection()
+                    outdated = await self._restore_connection()  # an outage can last longer than a reference
+                if msgs and outdated:
+                    found = await self._read_source(source_client, ids[0], ids[-1])
+                    msgs = [found.get(msg.id, msg) for msg in msgs]
 
                 strategy, reason = classify(exc)
                 logger.warning("msgs %s attempt %d: %s → %s", ids, attempt + 1, reason, strategy)
@@ -1075,7 +1141,7 @@ class TransferEngine(EventBroadcaster):
 
                 # Strategy.retry — exponential backoff
                 attempt += 1
-                if attempt >= max_attempts:
+                if attempt >= _MAX_ATTEMPTS:
                     for msg_id in ids:
                         await self._settle(db, msg_id, _FAILED, reason=reason)
                     return _SETTLED
@@ -1121,10 +1187,9 @@ class TransferEngine(EventBroadcaster):
             except (
                 tg_errors.MediaEmptyError,
                 tg_errors.MediaInvalidError,
-                tg_errors.FileReferenceExpiredError,
-                tg_errors.FileReferenceInvalidError,
                 tg_errors.GroupedMediaInvalidError,
                 tg_errors.MessageIdInvalidError,
+                *_REFERENCE_ERRORS,
             ) as exc:
                 logger.info("Files of msgs %s cannot be sent by reference (%s)", [m.id for m in msgs], exc)
         return await copy_messages(

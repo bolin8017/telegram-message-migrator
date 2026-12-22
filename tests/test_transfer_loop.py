@@ -602,7 +602,25 @@ def _outage(client, *, failed_attempts: int = 0):
 
     client.is_connected = MagicMock(side_effect=lambda: state["online"])
     client.connect = AsyncMock(side_effect=connect)
+    client.disconnect = AsyncMock()
     return state
+
+
+def _raise(error: Exception | None) -> None:
+    if error:
+        raise error
+
+
+def _with_file(msg_id: int):
+    photo = types.Photo(
+        id=msg_id,
+        access_hash=1,
+        file_reference=b"",
+        date=None,
+        sizes=[types.PhotoSize(type="x", w=10, h=10, size=100)],
+        dc_id=1,
+    )
+    return message(msg_id, media=types.MessageMediaPhoto(photo=photo))
 
 
 @pytest.fixture
@@ -665,6 +683,91 @@ async def test_cancel_while_the_connection_is_down_ends_the_job_at_once():
     engine.cancel()
 
     await _assert_ends_cancelled(engine, events)
+
+
+async def test_a_server_that_answers_with_an_error_while_reconnecting_is_asked_again(quick_reconnects):
+    accounts = FakeAccounts([message(1, "a")])
+    answers = [errors.InterdcCallErrorError(request=None, capture=2), None]
+    accounts.dest.is_connected = MagicMock(side_effect=lambda: not answers)
+    accounts.dest.connect = AsyncMock(side_effect=lambda: _raise(answers.pop(0)))
+    accounts.dest.disconnect = AsyncMock()
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.engine.progress.transferred_count == 1
+    accounts.dest.disconnect.assert_awaited_once()  # half connected is worse than not connected
+
+
+async def test_a_connection_that_keeps_dropping_is_not_hammered(monkeypatch):
+    accounts = FakeAccounts([message(1, "a")])
+    waits = []
+    drops = [1, 2, 3, 4]
+
+    async def forward(entity, msg_id, source):
+        if drops:
+            drops.pop()
+            _outage(accounts.dest)  # the next attempt to connect succeeds, and the request after it fails again
+            raise ConnectionError("Connection closed")
+        return MagicMock(id=1)
+
+    async def sleep(engine, seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr("app.transfer_engine.TransferEngine._sleep", sleep)
+    monkeypatch.setattr("app.transfer_engine._MAX_ATTEMPTS", 10)
+    accounts.dest.forward_messages.side_effect = forward
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.engine.progress.transferred_count == 1
+    assert waits[1::2] == [5, 10, 20]  # before connecting again; the others are between attempts to send
+
+
+async def test_a_login_that_ended_during_the_outage_ends_the_job(quick_reconnects):
+    accounts = FakeAccounts([message(1, "a")])
+    accounts.dest.is_connected = MagicMock(return_value=False)
+    accounts.dest.connect = AsyncMock(side_effect=errors.AuthKeyUnregisteredError(request=None))
+    accounts.dest.disconnect = AsyncMock()
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.engine.status.value == "failed"
+    assert run.engine.account_error
+
+
+@pytest.mark.parametrize("outage", [True, False], ids=["after an outage", "after the reference expired"])
+async def test_files_are_asked_for_again_when_their_references_may_have_expired(quick_reconnects, outage):
+    """Copying from a protected chat downloads files; what a message says about its file is valid for a while only."""
+    accounts = FakeAccounts([_with_file(1), _with_file(2)], protected=True)
+    reads = 0
+    read = accounts.source.iter_messages
+
+    def count_reads(chat, **kwargs):
+        nonlocal reads
+        if kwargs.get("min_id") is not None:
+            reads += 1
+        return read(chat, **kwargs)
+
+    accounts.source.iter_messages = count_reads
+    first_read_only = {"failed": False}
+
+    async def download(**kwargs):
+        if not first_read_only["failed"]:
+            first_read_only["failed"] = True
+            if outage:
+                _outage(accounts.source)
+                raise ConnectionError("Cannot send requests while disconnected")
+            raise errors.FileReferenceExpiredError(request=None)
+        assert reads >= 2, "the file was asked for with the reference from before"
+        return "/tmp/file.jpg"
+
+    for msg in accounts.messages:
+        msg.download_media = download
+
+    run = await run_transfer(accounts.messages, accounts=accounts, mode="copy")
+
+    assert run.engine.progress.transferred_count == 2
+    assert run.engine.progress.failed_count == 0
 
 
 async def test_slow_mode_is_waited_out_without_slowing_the_job_down(monkeypatch):

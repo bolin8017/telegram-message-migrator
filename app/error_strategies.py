@@ -92,6 +92,8 @@ _ERROR_MAP: list[tuple[type, Strategy, str]] = [
     (tg.ChatForwardsRestrictedError, Strategy.skip, "Forwards restricted in this chat"),
     (tg.MediaEmptyError, Strategy.retry, "Media unavailable"),
     (tg.FileReferenceExpiredError, Strategy.retry, "File reference expired"),
+    (tg.FileReferenceInvalidError, Strategy.retry, "File reference expired"),
+    (tg.FileReferenceEmptyError, Strategy.retry, "File reference expired"),
     # ── Pause: Telegram says how long to wait ──
     (tg.FloodWaitError, Strategy.pause, "Rate limited by Telegram"),
     (tg.FloodPremiumWaitError, Strategy.pause, "Rate limited by Telegram"),

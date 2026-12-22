@@ -25,6 +25,24 @@ def opposite_account(account: AccountKey) -> AccountKey:
     return "account_b" if account == "account_a" else "account_a"
 
 
+async def connect(client: TelegramClient) -> None:
+    """Connect a client, or leave it disconnected.
+
+    Telethon's own connect() takes several steps. One that fails or is cut off
+    after the first leaves a client that says it is connected but never gets
+    an update, and that connect() does not repair.
+
+    Raises:
+        OSError: Telegram could not be reached (includes TimeoutError).
+        RPCError: Telegram answered with an error.
+    """
+    try:
+        await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
+    except BaseException:
+        await client.disconnect()
+        raise
+
+
 LOGIN_TTL_SECONDS = 15 * 60  # how long a requested login code can still be submitted
 
 
@@ -191,7 +209,7 @@ class SessionManager:
     async def is_authorized(self, account: AccountKey) -> bool:
         client = self.get_client(account)
         if not client.is_connected():
-            await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
+            await connect(client)
         return await client.is_user_authorized()
 
     async def logout(self, account: AccountKey) -> None:
@@ -230,8 +248,8 @@ class SessionManager:
             client = self.get_client(account)
             if not client.is_connected():
                 try:
-                    await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-                except (TimeoutError, OSError) as e:
+                    await connect(client)
+                except (OSError, errors.RPCError) as e:
                     _log.warning("Failed to connect %s on startup: %s", account, e)
 
     async def disconnect_all(self) -> None:

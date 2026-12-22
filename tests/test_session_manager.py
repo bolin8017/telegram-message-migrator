@@ -1,4 +1,6 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.telegram_client import SessionManager
 
@@ -72,3 +74,19 @@ def test_no_module_singleton():
     import app.telegram_client as mod
 
     assert not hasattr(mod, "session_manager"), "Module-level singleton should be removed"
+
+
+async def test_a_connection_that_fails_half_way_is_closed():
+    """Telethon would call it connected, but no update would ever arrive."""
+    from telethon import errors
+
+    from app.telegram_client import connect
+
+    client = MagicMock()
+    client.connect = AsyncMock(side_effect=errors.InterdcCallErrorError(request=None, capture=2))
+    client.disconnect = AsyncMock()
+
+    with pytest.raises(errors.InterdcCallErrorError):
+        await connect(client)
+
+    client.disconnect.assert_awaited_once()

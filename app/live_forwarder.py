@@ -183,7 +183,7 @@ class LiveForwarder(EventBroadcaster):
                 strategy, reason = classify(exc)
                 logger.warning("Live forward msg %d: %s → %s", msg.id, reason, strategy)
 
-                if strategy == Strategy.pause and isinstance(exc, tg_errors.FloodWaitError):
+                if strategy == Strategy.pause:
                     flood_waits += 1
                     self._broadcast_sync("live_rate_limited", {"wait_seconds": exc.seconds})
                     self.rate_limiter.record_flood_wait()

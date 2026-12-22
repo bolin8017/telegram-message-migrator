@@ -2,10 +2,12 @@ import { apiFetch } from './client';
 import type { TransferPace } from '../utils/duration';
 import type {
   AccountKey,
+  TransferHistory,
   TransferBatchCreate,
   TransferJobCreate,
   TransferQueue,
   TransferStatusResponse,
+  UnsentMessages,
 } from '../types/api';
 
 export async function createJob(config: TransferJobCreate) {
@@ -63,6 +65,26 @@ export async function discardInterruptedJob(jobId: string) {
   return apiFetch<{ status: string }>(`/api/transfer/interrupted/${encodeURIComponent(jobId)}/discard`, {
     method: 'POST',
   });
+}
+
+export async function getHistory(page: number) {
+  return apiFetch<TransferHistory>(`/api/transfer/history?page=${page}`);
+}
+
+/** The messages a job could not send, and why. */
+export async function getUnsentMessages(jobId: string) {
+  return apiFetch<UnsentMessages>(`/api/transfer/history/${encodeURIComponent(jobId)}/unsent`);
+}
+
+/** Run an earlier transfer again; it sends what is new and what could not be sent then. */
+export async function repeatTransfer(jobId: string, wholeBatch: boolean) {
+  return apiFetch<Started>(`/api/transfer/history/${encodeURIComponent(jobId)}/repeat?whole_batch=${wholeBatch}`, {
+    method: 'POST',
+  });
+}
+
+export function exportUrl(jobId: string): string {
+  return `/api/transfer/history/${encodeURIComponent(jobId)}/export?fmt=csv`;
 }
 
 export async function getTransferStatus() {

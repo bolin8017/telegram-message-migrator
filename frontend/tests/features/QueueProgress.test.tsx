@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import QueueProgress from '../../src/features/dashboard/QueueProgress';
 import * as transferApi from '../../src/api/transfer';
@@ -54,7 +55,9 @@ function renderQueue(queue: TransferQueue, onDismiss = vi.fn()) {
   useTransferStore.getState().showBatch('batch-1');
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <QueueProgress batchId="batch-1" onDismiss={onDismiss} />
+      <MemoryRouter>
+        <QueueProgress batchId="batch-1" onDismiss={onDismiss} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   return onDismiss;

@@ -17,15 +17,21 @@ dice, poll
 anything else                   raise UnsupportedMediaError -> message skipped
 ==============================  ===============================================
 
+A message can begin with a line that says who wrote it and when (*origin*).
+It never causes an extra message: where the text would become too long, or the
+kind of message has no text (location, poll, sticker...), it is left out.
+
 The raw text is ``msg.message``. ``msg.text`` is that text rendered through
 the client's parse mode (markdown), so sending it next to the original
 entities would add literal ``**`` markers and shift the formatting.
 """
 
+import copy
 import logging
 import tempfile
+from typing import NamedTuple
 
-from telethon import errors, utils
+from telethon import errors, helpers, utils
 from telethon.tl import types
 
 from .error_strategies import FileTooLargeError, UnsupportedMediaError
@@ -33,6 +39,7 @@ from .error_strategies import FileTooLargeError, UnsupportedMediaError
 logger = logging.getLogger(__name__)
 
 _CAPTION_LIMIT = 1024  # Telegram media caption max length (longer text sent as separate message)
+_TEXT_LIMIT = 4096  # Telegram's limit for the text of a message
 
 # Media that is a small value object rather than a file: the destination
 # account can send it again as-is.
@@ -64,6 +71,40 @@ def is_file(msg) -> bool:
     return msg.file is not None and not isinstance(msg.media, types.MessageMediaWebPage)
 
 
+def _has_no_caption(media) -> bool:
+    """Stickers and round videos are files that Telegram shows without a text."""
+    document = getattr(media, "document", None)
+    return isinstance(document, types.Document) and any(
+        isinstance(attribute, types.DocumentAttributeSticker)
+        or (isinstance(attribute, types.DocumentAttributeVideo) and attribute.round_message)
+        for attribute in document.attributes
+    )
+
+
+class _Content(NamedTuple):
+    """The text of a message as it is sent."""
+
+    text: str
+    entities: list | None
+
+
+def _content_of(msg, origin: str | None = None) -> _Content:
+    text = msg.message or ""
+    if not origin or type(msg.media) in _RESENDABLE or _has_no_caption(msg.media):
+        return _Content(text, msg.entities)
+    line = f"{origin}\n" if text else origin
+    limit = _CAPTION_LIMIT if is_file(msg) and len(text) <= _CAPTION_LIMIT else _TEXT_LIMIT
+    if len(line) + len(text) > limit:
+        return _Content(text, msg.entities)
+    # Telegram counts positions in UTF-16 units.
+    entities: list = [types.MessageEntityBold(0, len(helpers.add_surrogate(origin)))]
+    for entity in msg.entities or []:
+        moved = copy.copy(entity)
+        moved.offset += len(helpers.add_surrogate(line))
+        entities.append(moved)
+    return _Content(line + text, entities)
+
+
 async def copy_messages(
     dest_client,
     dest_entity,
@@ -71,6 +112,7 @@ async def copy_messages(
     *,
     files: list | None = None,
     reply_to: int | None = None,
+    origin: str | None = None,
     progress_cb=None,
     upload_limit: int | None = None,
 ) -> dict[int, int | None]:
@@ -83,6 +125,8 @@ async def copy_messages(
         files: Per message, the media to send as the destination account can
             reference it. Without it files are downloaded and uploaded.
         reply_to: Id of the message at the destination that this one replies to.
+        origin: A line to begin the message with (for an album: its first
+            message), in bold: who wrote it and when.
         progress_cb: Optional callable(msg_id, phase, total_bytes) returning a
             Telethon progress_callback for download/upload tracking.
         upload_limit: Max size in bytes of an uploaded file.
@@ -97,10 +141,12 @@ async def copy_messages(
     # Only passed when there is something to say, so callers without replies see no difference.
     reply = {"reply_to": reply_to} if reply_to is not None else {}
     if len(msgs) > 1:
-        return await _copy_album(dest_client, dest_entity, msgs, files, reply, progress_cb, upload_limit)
+        contents = [_content_of(msg, origin if i == 0 else None) for i, msg in enumerate(msgs)]
+        return await _copy_album(dest_client, dest_entity, msgs, contents, files, reply, progress_cb, upload_limit)
     msg = msgs[0]
     file = files[0] if files else None
-    sent = await _copy_single(dest_client, dest_entity, msg, file, reply, progress_cb, upload_limit)
+    content = _content_of(msg, origin)
+    sent = await _copy_single(dest_client, dest_entity, msg, content, file, reply, progress_cb, upload_limit)
     return {msg.id: _id_of(sent)}
 
 
@@ -113,15 +159,15 @@ def _id_of(sent) -> int | None:
     return getattr(sent, "id", None)
 
 
-async def _copy_single(dest_client, dest_entity, msg, file, reply: dict, progress_cb, upload_limit):
+async def _copy_single(dest_client, dest_entity, msg, content: _Content, file, reply: dict, progress_cb, upload_limit):
     media = msg.media
-    text = msg.message or ""
+    has_text = bool(msg.message)
 
     if media is None or isinstance(media, types.MessageMediaWebPage):
-        if not text:
+        if not has_text:
             return None
         logger.debug("Sending text msg #%d", msg.id)
-        return await dest_client.send_message(dest_entity, text, formatting_entities=msg.entities, **reply)
+        return await _send_text(dest_client, dest_entity, content, reply)
 
     if type(media) in _RESENDABLE:
         return await _resend_media(dest_client, dest_entity, msg, reply)
@@ -129,48 +175,57 @@ async def _copy_single(dest_client, dest_entity, msg, file, reply: dict, progres
     if msg.file is None:
         # Not a file and not something that can be sent again (game, invoice,
         # expired photo, a kind added to Telegram after this was written).
-        if text:
-            return await dest_client.send_message(dest_entity, text, formatting_entities=msg.entities, **reply)
+        if has_text:
+            return await _send_text(dest_client, dest_entity, content, reply)
         raise UnsupportedMediaError(f"{_label(media)} cannot be copied")
 
     if file is not None:
-        return await _send_file(dest_client, dest_entity, msg, file, reply)
+        return await _send_file(dest_client, dest_entity, content, file, reply)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         path = await _download(msg, tmpdir, progress_cb, upload_limit)
         if not path:
-            if text:
+            if has_text:
                 logger.warning("Media download failed for msg #%d, sending text only", msg.id)
-                return await dest_client.send_message(dest_entity, text, formatting_entities=msg.entities, **reply)
+                return await _send_text(dest_client, dest_entity, content, reply)
             raise UnsupportedMediaError(f"{_label(media)} could not be downloaded")
 
         logger.debug("Uploading file for msg #%d", msg.id)
         upload = _upload_options(msg)
         if progress_cb:
             upload["progress_callback"] = progress_cb(msg.id, "upload", msg.file.size or 0)
-        return await _send_file(dest_client, dest_entity, msg, path, {**reply, **upload})
+        return await _send_file(dest_client, dest_entity, content, path, {**reply, **upload})
 
 
-async def _send_file(dest_client, dest_entity, msg, file, options: dict):
+async def _send_text(dest_client, dest_entity, content: _Content, options: dict):
+    return await dest_client.send_message(dest_entity, content.text, formatting_entities=content.entities, **options)
+
+
+async def _send_file(dest_client, dest_entity, content: _Content, file, options: dict):
     """Send a file with the message's text as its caption, or after it if it is too long for one."""
-    text = msg.message or ""
-    if len(text) <= _CAPTION_LIMIT:
-        return await dest_client.send_file(dest_entity, file, caption=text, formatting_entities=msg.entities, **options)
+    if len(content.text) <= _CAPTION_LIMIT:
+        return await dest_client.send_file(
+            dest_entity, file, caption=content.text, formatting_entities=content.entities, **options
+        )
     sent = await dest_client.send_file(dest_entity, file, **options)
-    await dest_client.send_message(dest_entity, text, formatting_entities=msg.entities)
+    await _send_text(dest_client, dest_entity, content, {})
     return sent
 
 
 async def _copy_album(
-    dest_client, dest_entity, msgs: list, files: list | None, reply: dict, progress_cb, upload_limit
+    dest_client,
+    dest_entity,
+    msgs: list,
+    contents: list[_Content],
+    files: list | None,
+    reply: dict,
+    progress_cb,
+    upload_limit,
 ) -> dict[int, int | None]:
-    texts = [msg.message or "" for msg in msgs]
-    long_texts = [msg for msg, text in zip(msgs, texts) if len(text) > _CAPTION_LIMIT]
+    captions = [content if len(content.text) <= _CAPTION_LIMIT else _Content("", None) for content in contents]
     options = {
-        "caption": [text if len(text) <= _CAPTION_LIMIT else "" for text in texts],
-        "formatting_entities": [
-            (msg.entities or []) if len(text) <= _CAPTION_LIMIT else [] for msg, text in zip(msgs, texts)
-        ],
+        "caption": [caption.text for caption in captions],
+        "formatting_entities": [caption.entities or [] for caption in captions],
         **reply,
     }
     if files is not None:
@@ -183,8 +238,9 @@ async def _copy_album(
             # Pictures sent as files stay files.
             as_files = all(_upload_options(msg).get("force_document") for msg in msgs)
             sent = await dest_client.send_file(dest_entity, paths, force_document=as_files, **options)
-    for msg in long_texts:
-        await dest_client.send_message(dest_entity, msg.message, formatting_entities=msg.entities)
+    for content in contents:
+        if len(content.text) > _CAPTION_LIMIT:
+            await _send_text(dest_client, dest_entity, content, {})
     return {msg.id: _id_of(new) for msg, new in zip(msgs, sent)}
 
 

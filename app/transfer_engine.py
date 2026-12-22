@@ -6,6 +6,7 @@ from array import array
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 from telethon import errors as tg_errors
 from telethon import utils
@@ -221,6 +222,7 @@ class TransferEngine(EventBroadcaster):
         # Copy mode: message objects of the id range currently being copied.
         self._window: dict[int, object] = {}
         self._window_ids: set[int] = set()
+        self._author_names: dict[int, str] = {}  # by Telegram id, of writers that had to be looked up
 
     # ── SSE broadcasting ──────────────────────────────
 
@@ -302,6 +304,7 @@ class TransferEngine(EventBroadcaster):
         self._started = False
         self._window = {}
         self._window_ids = set()
+        self._author_names = {}
         self._relay_source = self._relay_dest = None  # depend on the direction of the job
         self._source_entity_a = self._source_entity_b = None
         self._route = None
@@ -1096,11 +1099,14 @@ class TransferEngine(EventBroadcaster):
 
     async def _copy(self, source_client, dest_client, dest_entity, msgs: list, reply_to: int | None) -> dict[int, int]:
         """Re-create messages as the destination account; returns the new id of each."""
+        origin = await self._origin_of(source_client, msgs[0])
         if self._copy_by_reference and any(is_file(msg) for msg in msgs):
             try:
                 files = await self._files_for_destination(source_client, dest_client, msgs)
                 if files is not None:
-                    return await copy_messages(dest_client, dest_entity, msgs, files=files, reply_to=reply_to)
+                    return await copy_messages(
+                        dest_client, dest_entity, msgs, files=files, reply_to=reply_to, origin=origin
+                    )
             except tg_errors.ChatForwardsRestrictedError:
                 logger.info("The source chat protects its content: files are downloaded and uploaded")
                 self._copy_by_reference = False
@@ -1118,9 +1124,35 @@ class TransferEngine(EventBroadcaster):
             dest_entity,
             msgs,
             reply_to=reply_to,
+            origin=origin,
             progress_cb=self._make_progress_cb,
             upload_limit=self._UPLOAD_LIMIT,
         )
+
+    async def _origin_of(self, source_client, msg) -> str | None:
+        """Who wrote a message and when, if copies are to say so: "Ada Lovelace · 2024-03-05 14:20"."""
+        if not self.config.show_origin:
+            return None
+        written = _as_utc(msg.date).astimezone(ZoneInfo(self.config.timezone)).strftime("%Y-%m-%d %H:%M")
+        name = await self._author_of(source_client, msg)
+        return f"{name} · {written}" if name else written
+
+    async def _author_of(self, source_client, msg) -> str:
+        """The writer's name; for a channel's own posts their signature, if any."""
+        if msg.post:
+            return msg.post_author or ""
+        if msg.sender is not None:
+            return utils.get_display_name(msg.sender)
+        if msg.sender_id is None:
+            return ""
+        # Not among the people that came with the messages: ask once per writer.
+        if msg.sender_id not in self._author_names:
+            try:
+                writer = await source_client.get_entity(msg.sender_id)
+            except (ValueError, tg_errors.BadRequestError):  # unknown to this account
+                writer = None
+            self._author_names[msg.sender_id] = utils.get_display_name(writer) if writer else ""
+        return self._author_names[msg.sender_id]
 
     async def _files_for_destination(self, source_client, dest_client, msgs: list) -> list | None:
         """The messages' files, as the destination account may send them.

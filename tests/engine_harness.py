@@ -43,6 +43,8 @@ def message(
     action=None,
     album: int | None = None,
     reply_to: int | None = None,
+    sender: types.User | None = None,
+    **fields,
 ) -> Message:
     """A real Telethon message. By default message *n* is sent *n* minutes after BASE_DATE."""
     msg = Message(
@@ -55,8 +57,11 @@ def message(
         action=action,  # set for service messages ("X joined the group")
         grouped_id=album,
         reply_to=types.MessageReplyHeader(reply_to_msg_id=reply_to) if reply_to else None,
+        from_id=types.PeerUser(sender.id) if sender else None,
+        **fields,
     )
     msg._client = _client()
+    msg._sender = sender
     return msg
 
 

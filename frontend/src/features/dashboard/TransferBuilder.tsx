@@ -53,6 +53,7 @@ export default function TransferBuilder() {
 
   const [chats, setChats] = useState<ChatInfo[]>([]);
   const [mode, setMode] = useState<TransferMode>('forward');
+  const [showOrigin, setShowOrigin] = useState(false);
   const [targetType, setTargetType] = useState<TargetType>('new_chat');
   const [targetChat, setTargetChat] = useState<ChatInfo | null>(null);
   const [dateRange, setDateRange] = useState<DateRange>(ANY_DATE);
@@ -154,6 +155,9 @@ export default function TransferBuilder() {
     ...(maxFileSizeMb ? { max_file_size_mb: Number(maxFileSizeMb) } : {}),
     keyword_whitelist: keywordWhitelist,
     keyword_blacklist: keywordBlacklist,
+    ...(mode === 'copy' && showOrigin
+      ? { show_origin: true, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      : {}),
   };
 
   const start = useMutation({
@@ -205,7 +209,7 @@ export default function TransferBuilder() {
   const summary = [
     { label: t('confirm.from'), value: t('confirm.inAccount', { chats: sourceLabel, account: accountName(sourceAccount) }) },
     { label: t('confirm.to'), value: t('confirm.inAccount', { chats: targetLabel, account: accountName(targetAccount) }) },
-    { label: t('confirm.mode'), value: t(mode === 'forward' ? 'builder.forward' : 'builder.copy') },
+    { label: t('confirm.mode'), value: t(mode === 'forward' ? 'builder.forward' : showOrigin ? 'confirm.copyWithOrigin' : 'builder.copy') },
     ...(hasDates
       ? [
           {
@@ -327,6 +331,20 @@ export default function TransferBuilder() {
                   onSelect={() => setMode('copy')}
                 />
               </div>
+              {mode === 'copy' && (
+                <label className="flex cursor-pointer items-start gap-3 px-3">
+                  <input
+                    type="checkbox"
+                    className="checkbox checkbox-sm mt-0.5"
+                    checked={showOrigin}
+                    onChange={(e) => setShowOrigin(e.target.checked)}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium">{t('builder.showOrigin')}</span>
+                    <span className="block text-xs text-base-content/60">{t('builder.showOriginWhy')}</span>
+                  </span>
+                </label>
+              )}
 
               <details className="collapse collapse-arrow bg-base-200">
                 <summary className="collapse-title text-sm font-medium">{t('builder.options')}</summary>

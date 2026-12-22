@@ -67,6 +67,27 @@ describe('TransferBuilder', () => {
     expect(useTransferStore.getState().batchId).toBeNull();
   });
 
+  it('can write author and date into copies, and only into copies', async () => {
+    vi.mocked(transferApi.createJob).mockResolvedValue({ job_id: 'job-1' });
+    const user = await renderBuilder();
+    const option = { name: /Write author and date/ };
+    expect(screen.queryByRole('checkbox', option)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: /Family/ }));
+    await user.click(screen.getByRole('radio', { name: /^Copy/ }));
+    await user.click(screen.getByRole('checkbox', option));
+    await user.click(startButton());
+    expect(await screen.findByText('Copy, with author and date')).toBeInTheDocument();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start Transfer' }));
+
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    await waitFor(() =>
+      expect(transferApi.createJob).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'copy', show_origin: true, timezone }),
+      ),
+    );
+  });
+
   it('moves several chats as one batch, in the order they were picked', async () => {
     vi.mocked(transferApi.createBatch).mockResolvedValue({ batch_id: 'batch-1' });
     const user = await renderBuilder();

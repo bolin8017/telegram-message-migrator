@@ -1,8 +1,9 @@
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # ── Auth ──────────────────────────────────────────────
 
@@ -118,6 +119,18 @@ class TransferSettings(BaseModel):
     # Keyword filters (comma-separated strings from form input)
     keyword_whitelist: str = ""  # only transfer if text contains ANY of these
     keyword_blacklist: str = ""  # skip if text contains ANY of these
+    # Copy mode: begin each message with who wrote it, and when in this time zone.
+    show_origin: bool = False
+    timezone: str = "UTC"
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, name: str) -> str:
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("Unknown time zone") from exc
+        return name
 
     @model_validator(mode="after")
     def _new_chat_has_no_id_yet(self):

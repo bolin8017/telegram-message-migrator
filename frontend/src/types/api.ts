@@ -95,6 +95,9 @@ export interface TransferSettings {
   max_file_size_mb?: number;
   keyword_whitelist: string;
   keyword_blacklist: string;
+  /** Copy mode: begin each message with who wrote it, and when in `timezone`. */
+  show_origin?: boolean;
+  timezone?: string;
 }
 
 export interface TransferJobCreate extends TransferSettings {

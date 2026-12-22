@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The announced duration of a short copy read "at least under a minute".
 - The landing page linked to a repository that does not exist, promised files up to 4 GB, and gave self-hosting steps that did not lead to a running app.
 - Without a date range, the number of messages and the time a transfer takes were never shown: the count always came out as 0.
 - The list of chats ended after the 50 most recent ones, and the list of destinations after 100. All chats are listed now, searching and sorting covers all of them, and channels the destination account cannot post in are not offered as a destination.

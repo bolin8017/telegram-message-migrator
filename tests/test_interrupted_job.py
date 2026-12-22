@@ -11,17 +11,13 @@ from unittest.mock import AsyncMock
 import aiosqlite
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
 
-import app.user_context as uc
 from app.rate_limiter import RateLimiter
-from app.routes import setup as setup_routes
-from app.routes import transfer
 from app.routes.auth import limiter
-from app.transfer_engine import TransferEngine
 
 from .conftest import TEST_SERVER_SECRET
-from .engine_harness import SOURCE_CHAT_ID, FakeAccounts, message
+from .engine_harness import FakeAccounts, message
+from .hosted_server import Server, hosted_application
 
 
 @pytest.fixture(autouse=True)
@@ -45,65 +41,6 @@ def instant_rate_limits(monkeypatch):
 
     monkeypatch.setattr(RateLimiter, "acquire", acquire)
     monkeypatch.setattr(RateLimiter, "batch_cooldown", batch_cooldown)
-
-
-def _application() -> FastAPI:
-    application = FastAPI()
-    application.include_router(transfer.router)
-    application.include_router(setup_routes.router)
-    return application
-
-
-def _http(application: FastAPI) -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=application), base_url="https://test")
-
-
-class Server:
-    """One run of the server process: startup, a logged-in visitor, shutdown."""
-
-    def __init__(self, application: FastAPI, accounts: FakeAccounts, cookie: str | None = None):
-        self.application = application
-        self.accounts = accounts
-        self.cookie = cookie
-        self.http: AsyncClient | None = None
-        self.ctx = None
-
-    async def __aenter__(self) -> "Server":
-        from app.main import lifespan
-
-        self._lifespan = lifespan(self.application)
-        await self._lifespan.__aenter__()
-        self.http = _http(self.application)
-        if self.cookie is None:
-            await self.http.post("/api/setup/credentials", json={"api_id": 1, "api_hash": "h"})
-            self.cookie = self.http.cookies.get("session_id")
-        else:
-            self.http.cookies.set("session_id", self.cookie)
-            await self.http.get("/api/transfer/status")  # the session is rebuilt from its database row
-        self.ctx = uc.get_context(self.cookie)
-        # Stand in for the two logged-in Telegram accounts.
-        self.accounts.session_manager.is_authorized = AsyncMock(return_value=True)
-        self.ctx.session_manager = self.accounts.session_manager
-        self.ctx.engine = TransferEngine(session_manager=self.accounts.session_manager)
-        return self
-
-    async def __aexit__(self, *exc) -> None:
-        # What a stopping process does to a running job: its task is cancelled from outside.
-        task = self.ctx.engine._task
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.wait({task})
-        await self.http.aclose()
-        await self._lifespan.__aexit__(None, None, None)
-        uc._contexts.clear()  # a new process starts with an empty registry
-
-    async def start_job(self) -> str:
-        resp = await self.http.post("/api/transfer/jobs", json={"source_chat_id": SOURCE_CHAT_ID, "mode": "forward"})
-        assert resp.status_code == 200, resp.text
-        return resp.json()["job_id"]
-
-    async def interrupted(self) -> dict | None:
-        return (await self.http.get("/api/transfer/status")).json()["interrupted"]
 
 
 def _accounts(count: int = 5) -> FakeAccounts:
@@ -142,7 +79,7 @@ async def _status(db_path, job_id: str) -> str:
 
 
 async def test_a_job_cut_short_by_a_restart_is_offered_and_continues_with_what_is_left(hosted):
-    application = _application()
+    application = hosted_application()
     cookie, job_id = await _interrupt_a_job(application, at=3)
 
     accounts = _accounts()
@@ -162,7 +99,7 @@ async def test_a_job_cut_short_by_a_restart_is_offered_and_continues_with_what_i
 
 
 async def test_nothing_runs_again_until_the_user_asks(hosted):
-    application = _application()
+    application = hosted_application()
     cookie, job_id = await _interrupt_a_job(application)
 
     accounts = _accounts()
@@ -177,7 +114,7 @@ async def test_nothing_runs_again_until_the_user_asks(hosted):
 
 
 async def test_a_discarded_job_is_not_offered_again(hosted):
-    application = _application()
+    application = hosted_application()
     cookie, job_id = await _interrupt_a_job(application)
 
     async with Server(application, _accounts(), cookie) as server:
@@ -190,7 +127,7 @@ async def test_a_discarded_job_is_not_offered_again(hosted):
 
 
 async def test_a_job_that_finished_is_not_offered(hosted):
-    application = _application()
+    application = hosted_application()
     accounts = _accounts()
     async with Server(application, accounts) as server:
         await server.start_job()
@@ -205,7 +142,7 @@ async def test_a_job_that_finished_is_not_offered(hosted):
 
 
 async def test_a_job_can_be_continued_only_once(hosted):
-    application = _application()
+    application = hosted_application()
     cookie, job_id = await _interrupt_a_job(application)
 
     accounts = _accounts()
@@ -219,7 +156,7 @@ async def test_a_job_can_be_continued_only_once(hosted):
 
 
 async def test_another_user_can_neither_see_nor_continue_the_job(hosted):
-    application = _application()
+    application = hosted_application()
     _, job_id = await _interrupt_a_job(application)
 
     stranger = _accounts()
@@ -235,7 +172,7 @@ async def test_another_user_can_neither_see_nor_continue_the_job(hosted):
 
 
 async def test_a_job_is_not_continued_with_different_telegram_accounts(hosted):
-    application = _application()
+    application = hosted_application()
     cookie, job_id = await _interrupt_a_job(application)
 
     accounts = _accounts()
@@ -249,7 +186,7 @@ async def test_a_job_is_not_continued_with_different_telegram_accounts(hosted):
 
 
 async def test_a_job_is_not_continued_while_another_one_runs(hosted):
-    application = _application()
+    application = hosted_application()
     cookie, job_id = await _interrupt_a_job(application)
 
     accounts = _accounts()

@@ -17,18 +17,20 @@ from telethon import errors as tg_errors
 
 from ..config import get_settings
 from ..database import (
-    close_interrupted_transfer,
+    close_interrupted_transfers,
     get_db,
+    get_interrupted_group,
     get_interrupted_transfer,
-    get_interrupted_transfer_by_id,
     get_transfer_count,
     get_transfer_history,
+    reopen_interrupted_transfers,
 )
 from ..entities import ChatNotFoundError, resolve_peer
 from ..middleware import get_user_context, resolve_session_manager
-from ..models import TransferJobCreate
+from ..models import TargetType, TransferBatchCreate, TransferJobCreate
 from ..rate_limiter import average_seconds_per_message
-from ..telegram_client import AccountKey
+from ..telegram_client import AccountKey, opposite_account
+from ..transfer_queue import QueuedChat
 
 logger = logging.getLogger(__name__)
 
@@ -82,20 +84,29 @@ async def _owner(request: Request) -> int | None:
 # ── Job lifecycle ─────────────────────────────────────────────────────
 
 
-@router.post("/jobs")
-async def create_job(request: Request, config: TransferJobCreate):
-    """Create and start a new transfer job."""
+async def _authorized_session_manager(request: Request, source_account: AccountKey):
+    """The caller's SessionManager, once both accounts are known to be logged in."""
     sm = await resolve_session_manager(request)
-    from ..telegram_client import opposite_account
-
-    source_account = config.source_account
     target_account = opposite_account(source_account)
     if not await sm.is_authorized(source_account):
         raise HTTPException(400, f"Source account ({source_account}) not logged in")
     if not await sm.is_authorized(target_account):
         raise HTTPException(400, f"Target account ({target_account}) not logged in")
+    return sm
 
+
+async def _refuse_while_busy(request: Request) -> None:
+    ctx = await get_user_context(request)
+    if ctx.engine.is_running or (ctx.queue is not None and ctx.queue.is_running):
+        raise HTTPException(409, "A transfer is already in progress")
+
+
+@router.post("/jobs")
+async def create_job(request: Request, config: TransferJobCreate):
+    """Create and start a new transfer job."""
+    await _authorized_session_manager(request, config.source_account)
     engine = await _get_engine(request)
+    await _refuse_while_busy(request)
 
     try:
         job_id = await engine.start(config, owner_user_id=await _owner(request))
@@ -166,26 +177,110 @@ async def cancel_job(request: Request):
 async def get_status(request: Request):
     """Get current engine status (JSON)."""
     engine = await _get_engine(request)
+    queue = (await get_user_context(request)).queue
+    busy = engine.is_running or (queue is not None and queue.is_running)
     return {
         "job_id": engine.job_id,
         "status": engine.status.value if engine.status else "idle",
         "progress": engine.progress.model_dump() if engine.progress else None,
-        "interrupted": None if engine.is_running else await _interrupted_job(request),
+        "interrupted": None if busy else await _interrupted_job(request),
     }
+
+
+# ── Several chats, one after another ─────────────────────────────────
+
+
+async def _get_queue(request: Request):
+    queue = (await get_user_context(request)).queue
+    if queue is None:
+        raise HTTPException(400, "Transfer engine not available. Please re-login.")
+    return queue
+
+
+async def _chat_titles(client, chat_ids: list[int]) -> dict[int, str]:
+    """Titles of the chats with these ids; an id the account has no chat with is missing from the result.
+
+    One read of the chat list, which also teaches a session restored after a
+    restart the access hashes of all of them (see entities.py).
+    """
+    from .chats import _dialog_to_chat
+
+    wanted = set(chat_ids)
+    titles: dict[int, str] = {}
+    async for dialog in client.iter_dialogs():
+        if dialog.id in wanted:
+            titles[dialog.id] = _dialog_to_chat(dialog).title
+            if len(titles) == len(wanted):
+                break
+    return titles
+
+
+@router.post("/batches")
+async def create_batch(request: Request, batch: TransferBatchCreate):
+    """Transfer several chats one after another, with the same settings."""
+    sm = await _authorized_session_manager(request, batch.source_account)
+    queue = await _get_queue(request)
+    await _refuse_while_busy(request)
+
+    chat_ids = list(dict.fromkeys(batch.source_chat_ids))
+    titles = await _chat_titles(sm.get_client(batch.source_account), chat_ids)
+    if len(titles) != len(chat_ids):
+        raise HTTPException(404, "Chat not found.")
+
+    settings = batch.model_dump(exclude={"source_chat_ids"})
+    own_id = await sm.get_account_id(batch.source_account)
+    chats = []
+    for chat_id in chat_ids:
+        config = TransferJobCreate(source_chat_id=chat_id, **settings)
+        if chat_id == own_id and config.target_type == TargetType.new_chat:
+            config.target_type = TargetType.saved_messages  # the match for one's own Saved Messages
+        chats.append(QueuedChat(config=config, title=titles[chat_id]))
+
+    try:
+        batch_id = await queue.start(chats, owner_user_id=await _owner(request))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"batch_id": batch_id}
+
+
+@router.get("/queue")
+async def get_queue(request: Request):
+    """The chats of the current (or last) batch and how far each one is."""
+    return (await _get_queue(request)).snapshot()
+
+
+@router.post("/queue/cancel")
+async def cancel_queue(request: Request):
+    """Stop the chat being transferred and drop the ones after it.
+
+    To stop only the current chat and go on with the next, cancel the job.
+    """
+    (await _get_queue(request)).cancel()
+    return {"status": "cancelled"}
+
+
+@router.delete("/queue/{job_id}")
+async def remove_from_queue(request: Request, job_id: str):
+    """Take a chat that is still waiting out of the queue."""
+    if not await (await _get_queue(request)).remove(job_id):
+        raise HTTPException(404, "This chat is not waiting in the queue")
+    return {"status": "removed"}
 
 
 # ── Jobs cut short by a server restart ───────────────────────────────
 
 
 async def _interrupted_job(request: Request) -> dict | None:
-    """The caller's most recent interrupted job, as the dashboard shows it."""
+    """The caller's most recent interrupted job or queue, as the dashboard shows it."""
+    owner = await _owner(request)
     db = await get_db()
     try:
-        row = await get_interrupted_transfer(db, await _owner(request))
+        row = await get_interrupted_transfer(db, owner)
+        if row is None:
+            return None
+        chats_left = len(await get_interrupted_group(db, row["id"], owner))
     finally:
         await db.close()
-    if row is None:
-        return None
     return {
         "job_id": row["id"],
         "source_chat_id": row["source_chat_id"],
@@ -193,62 +288,71 @@ async def _interrupted_job(request: Request) -> dict | None:
         "transferred_count": row["transferred_count"],
         "total_messages": row["total_messages"],
         "interrupted_at": row["updated_at"],
+        # Set for a queue: how many of its chats are not finished.
+        "chats_left": chats_left if row["batch_id"] is not None else None,
     }
 
 
 @router.post("/interrupted/{job_id}/continue")
 async def continue_interrupted_job(request: Request, job_id: str):
-    """Start a new job with an interrupted job's settings; it skips what was already transferred."""
-    from ..telegram_client import opposite_account
+    """Start an interrupted job again with its settings; it skips what was already transferred.
 
+    A job of a queue brings the rest of the queue with it.
+    """
     sm = await resolve_session_manager(request)
     engine = await _get_engine(request)
     owner = await _owner(request)
-    if engine.is_running:
-        raise HTTPException(409, "A transfer is already in progress")
+    await _refuse_while_busy(request)
 
     db = await get_db()
     try:
-        row = await get_interrupted_transfer_by_id(db, job_id, owner)
-        if row is None:
+        rows = await get_interrupted_group(db, job_id, owner)
+        if not rows:
             raise HTTPException(404, "No interrupted transfer with this id")
-        config = TransferJobCreate.model_validate_json(row["config_json"])
+        configs = [TransferJobCreate.model_validate_json(row["config_json"]) for row in rows]
 
-        source_account = config.source_account
+        source_account = configs[0].source_account
         target_account = opposite_account(source_account)
         for account in (source_account, target_account):
             if not await sm.is_authorized(account):
                 raise HTTPException(400, f"Account ({account}) not logged in")
         # The job's records are only valid for the Telegram accounts it ran with.
-        if row["source_account_id"] is not None and (
-            await sm.get_account_id(source_account) != row["source_account_id"]
-            or await sm.get_account_id(target_account) != row["dest_account_id"]
+        if rows[0]["source_account_id"] is not None and (
+            await sm.get_account_id(source_account) != rows[0]["source_account_id"]
+            or await sm.get_account_id(target_account) != rows[0]["dest_account_id"]
         ):
             raise HTTPException(
                 409, "This transfer was started with different Telegram accounts than the ones logged in now"
             )
 
-        if not await close_interrupted_transfer(db, job_id, owner, "continued"):
+        in_queue = rows[0]["batch_id"] is not None
+        titles = {}
+        if in_queue:
+            titles = await _chat_titles(sm.get_client(source_account), [row["source_chat_id"] for row in rows])
+
+        ids = [row["id"] for row in rows]
+        if not await close_interrupted_transfers(db, ids, owner, "continued"):
             raise HTTPException(404, "No interrupted transfer with this id")
         try:
-            new_job_id = await engine.start(config, owner_user_id=owner)
+            if in_queue:
+                chats = [QueuedChat(config=c, title=titles.get(c.source_chat_id, "")) for c in configs]
+                return {"batch_id": await (await _get_queue(request)).start(chats, owner_user_id=owner)}
+            return {"job_id": await engine.start(configs[0], owner_user_id=owner)}
         except BaseException:
-            # The new job did not start: leave the old one on offer.
-            await db.execute("UPDATE transfers SET status = 'interrupted' WHERE id = ?", (job_id,))
-            await db.commit()
+            await reopen_interrupted_transfers(db, ids)  # nothing started: leave it on offer
             raise
     finally:
         await db.close()
 
-    return {"job_id": new_job_id}
-
 
 @router.post("/interrupted/{job_id}/discard")
 async def discard_interrupted_job(request: Request, job_id: str):
-    """Stop offering an interrupted job. Its record of what was transferred is kept."""
+    """Stop offering an interrupted job (or queue). Its record of what was transferred is kept."""
+    owner = await _owner(request)
     db = await get_db()
     try:
-        discarded = await close_interrupted_transfer(db, job_id, await _owner(request), "cancelled")
+        ids = [row["id"] for row in await get_interrupted_group(db, job_id, owner)]
+        discarded = await close_interrupted_transfers(db, ids, owner, "cancelled")
     finally:
         await db.close()
     if not discarded:

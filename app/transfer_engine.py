@@ -27,7 +27,7 @@ from .database import (
     update_transfer_status,
 )
 from .entities import ChatNotFoundError, has_shared_message_ids, resolve_chat
-from .error_strategies import LOGIN_ERRORS, Strategy, classify
+from .error_strategies import ACCOUNT_ERRORS, LOGIN_ERRORS, Strategy, classify
 from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_messages, is_file
 from .models import TargetType, TransferJobCreate, TransferProgress, TransferStatus
@@ -191,7 +191,11 @@ class TransferEngine(EventBroadcaster):
         self.progress = TransferProgress()
         self.rate_limiter = RateLimiter()
 
+        # The last job ended because of something about an account, not about its chat.
+        self.account_error = False
+
         self._task: asyncio.Task | None = None
+        self._starting = False  # start() is at work; the task does not exist yet
         self._pause_event = asyncio.Event()
         self._pause_event.set()  # not paused initially
         self._cancelled = False
@@ -250,21 +254,48 @@ class TransferEngine(EventBroadcaster):
 
     @property
     def is_running(self) -> bool:
-        """True while the job task exists and has not finished."""
-        return self._task is not None and not self._task.done()
+        """True from the start of a job until its task has finished."""
+        return self._starting or (self._task is not None and not self._task.done())
 
-    async def start(self, config: TransferJobCreate, owner_user_id: int | None = None) -> str:
-        """Start a job. *owner_user_id* is the hosted user it belongs to (None: single-user)."""
+    async def wait(self) -> None:
+        """Wait until the job has ended, however it ends."""
+        if self._task is not None:
+            await asyncio.wait({self._task})
+
+    async def start(
+        self,
+        config: TransferJobCreate,
+        owner_user_id: int | None = None,
+        *,
+        job_id: str | None = None,
+        keep_pace: bool = False,
+    ) -> str:
+        """Start a job. *owner_user_id* is the hosted user it belongs to (None: single-user).
+
+        A queue gives the *job_id* it has recorded the job under, and keeps
+        the pace of the chat before (*keep_pace*): cooldowns and slowdowns
+        after a FloodWait carry over.
+        """
         # Guard against concurrent jobs
         if self.is_running:
             raise RuntimeError("A transfer is already in progress")
+        self._starting = True
+        try:
+            return await self._start(config, owner_user_id, job_id, keep_pace)
+        finally:
+            self._starting = False
 
-        self.job_id = uuid.uuid4().hex
+    async def _start(
+        self, config: TransferJobCreate, owner_user_id: int | None, job_id: str | None, keep_pace: bool
+    ) -> str:
+        self.job_id = job_id or uuid.uuid4().hex
+        self.account_error = False
         self._owner_user_id = owner_user_id
         self.config = config
         self.status = TransferStatus.pending
         self.progress = TransferProgress()
-        self.rate_limiter.reset()
+        if not keep_pace:
+            self.rate_limiter.reset()
         self._cancelled = False
         self._cancel_event.clear()
         self._in_transfer = False
@@ -281,16 +312,19 @@ class TransferEngine(EventBroadcaster):
         if self._persist_checkpoints:
             db = await get_db()
             try:
-                await create_transfer(
-                    db,
-                    self.job_id,
-                    config.source_chat_id,
-                    config.target_chat_id,
-                    config.mode.value,
-                    config.target_type.value,
-                    config.model_dump(mode="json"),
-                    owner_user_id=owner_user_id,
-                )
+                if job_id is not None:
+                    await update_transfer_status(db, job_id, "pending")
+                else:
+                    await create_transfer(
+                        db,
+                        self.job_id,
+                        config.source_chat_id,
+                        config.target_chat_id,
+                        config.mode.value,
+                        config.target_type.value,
+                        config.model_dump(mode="json"),
+                        owner_user_id=owner_user_id,
+                    )
             finally:
                 await db.close()
 
@@ -327,8 +361,13 @@ class TransferEngine(EventBroadcaster):
     async def stop(self) -> None:
         """Cancel the job and wait until it has ended and written its last record."""
         self.cancel()
-        if self._task is not None:
-            await asyncio.wait({self._task})
+        await self.wait()
+
+    async def interrupt(self) -> None:
+        """End the job without a verdict: the process is stopping, and the next one offers to continue it."""
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await self.wait()
 
     async def _sleep(self, seconds: float) -> None:
         """Sleep that returns early when the job is cancelled."""
@@ -634,6 +673,7 @@ class TransferEngine(EventBroadcaster):
             logger.exception("Transfer failed")
             _strategy, reason = classify(e)
             self.progress.last_error = reason
+            self.account_error = isinstance(e, ACCOUNT_ERRORS)
             await self._finish(db, "failed")
         finally:
             # Final relay cleanup

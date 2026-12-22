@@ -30,6 +30,8 @@ async def delete_user_data(ctx: UserContext = Depends(require_multi_user)):
 
     # Step 1: Stop the active transfer and wait for it, so that it cannot
     # record a message after its records are deleted below.
+    if ctx.queue and hasattr(ctx.queue, "stop"):
+        await ctx.queue.stop()
     if ctx.engine and hasattr(ctx.engine, "stop"):
         await ctx.engine.stop()
 

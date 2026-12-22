@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from telethon import TelegramClient, errors
+from telethon import TelegramClient, errors, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import types
 
@@ -175,6 +175,20 @@ class SessionManager:
         if account_a is None or account_b is None:
             return None
         return f"{account_a}:{account_b}"
+
+    async def relay_chat_id(self) -> int | None:
+        """Id of this account pair's relay group as chat lists show it, or None if it has none."""
+        from .database import get_db, get_relay_group
+
+        group_id = self._relay_group_id
+        if group_id is None and (key := await self._relay_key()) is not None:
+            db = await get_db()
+            try:
+                record = await get_relay_group(db, key)
+            finally:
+                await db.close()
+            group_id = record["group_id"] if record else None
+        return utils.get_peer_id(types.PeerChannel(group_id)) if group_id is not None else None
 
     async def relay_group_created_at(self) -> str | None:
         """When this account pair's relay group was created, or None if it has none."""

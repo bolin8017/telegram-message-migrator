@@ -129,8 +129,11 @@ async def list_chats(
 
     # Fetch more than needed when searching (search is client-side filter)
     fetch_limit = limit + offset + (200 if search else 0)
+    relay_chat_id = await sm.relay_chat_id()  # this tool's own group, nothing to transfer
     all_chats: list[ChatInfo] = []
     async for dialog in client.iter_dialogs(limit=fetch_limit):
+        if dialog.id == relay_chat_id:
+            continue
         info = _dialog_to_chat(dialog)
         if search and search.lower() not in info.title.lower():
             continue

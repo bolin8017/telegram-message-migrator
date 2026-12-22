@@ -8,6 +8,7 @@ import AccountBadge from './AccountBadge';
 
 const navLinks = [
   { to: '/dashboard', label: 'nav.dashboard' },
+  { to: '/history', label: 'nav.history' },
   { to: '/live', label: 'nav.live' },
   { to: '/settings', label: 'nav.settings' },
 ] as const;

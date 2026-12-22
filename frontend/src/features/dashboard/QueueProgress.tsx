@@ -1,25 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 import { cancelQueue, getQueue, removeFromQueue } from '../../api/transfer';
 import { serverText } from '../../i18n/serverText';
 import { useTransferStore } from '../../stores/transferStore';
 import { markJobDismissed } from './dismissedJob';
+import { STATUS_BADGE } from './statusBadge';
 import TransferProgress from './TransferProgress';
 import type { QueuedChat, TransferStatus } from '../../types/api';
 
 const POLL_MS = 3000;
 
-const BADGES: Record<TransferStatus, string> = {
-  queued: 'badge-ghost',
-  pending: 'badge-info',
-  running: 'badge-info',
-  paused: 'badge-warning',
-  completed: 'badge-success',
-  failed: 'badge-error',
-  cancelled: 'badge-ghost',
-  interrupted: 'badge-warning',
-};
 const ACTIVE: ReadonlySet<TransferStatus> = new Set(['pending', 'running', 'paused']);
 const FINISHED: ReadonlySet<TransferStatus> = new Set(['completed', 'failed', 'cancelled']);
 
@@ -52,7 +44,7 @@ function ChatRow({ chat, onRemove }: { chat: QueuedChat; onRemove?: () => void }
         {outcome.length > 0 && <p className="text-xs text-base-content/60">{outcome.join(' · ')}</p>}
         {chat.status === 'failed' && chat.error && <p className="text-xs text-error">{serverText(chat.error)}</p>}
       </div>
-      <span className={`badge badge-sm shrink-0 ${BADGES[chat.status]}`}>{t(`queue.status.${chat.status}`)}</span>
+      <span className={`badge badge-sm shrink-0 ${STATUS_BADGE[chat.status]}`}>{t(`queue.status.${chat.status}`)}</span>
       {onRemove && (
         <button
           type="button"
@@ -176,6 +168,11 @@ export default function QueueProgress({ batchId, onDismiss }: QueueProgressProps
             {t('queue.summary', { count: sum('transferred_count') })}
           </p>
           {!isRunning && failed > 0 && <p className="text-sm">{t('queue.notSent', { count: failed })}</p>}
+          {!isRunning && (
+            <Link to="/history" className="link link-hover text-sm">
+              {t('queue.toHistory')}
+            </Link>
+          )}
           {queue.stopped_reason && (
             <div className="alert alert-warning text-sm" role="alert">
               <div>

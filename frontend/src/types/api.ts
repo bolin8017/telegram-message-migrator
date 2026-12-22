@@ -120,6 +120,38 @@ export interface QueuedChat {
   error: string | null;
 }
 
+/** An earlier transfer of one chat, as recorded. */
+export interface HistoryJob {
+  id: string;
+  source_chat_id: number;
+  dest_chat_id: number | null;
+  mode: TransferMode;
+  target_type: TargetType;
+  /** Set for a job that ran together with others. */
+  batch_id: string | null;
+  source_account: AccountKey;
+  /** continued: a later job took over after an interruption. */
+  status: TransferStatus | 'continued';
+  total_messages: number;
+  transferred_count: number;
+  failed_count: number;
+  skipped_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TransferHistory {
+  jobs: HistoryJob[];
+  page: number;
+  total: number;
+  has_more: boolean;
+}
+
+export interface UnsentMessages {
+  messages: { message_id: number; status: string; reason: string | null }[];
+  has_more: boolean;
+}
+
 /** The current batch, or the last one. */
 export interface TransferQueue {
   batch_id: string | null;

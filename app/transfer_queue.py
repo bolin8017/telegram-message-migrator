@@ -8,10 +8,11 @@ leaves a list of what is still to do (see ``get_interrupted_batch``).
 
 import asyncio
 import logging
+import sqlite3
 import uuid
 from dataclasses import dataclass, field
 
-from .database import create_transfer_batch, get_db, set_queued_transfers_status
+from .database import create_transfer_batch, get_db, set_transfers_status
 from .models import TransferJobCreate, TransferProgress, TransferStatus
 from .telegram_client import opposite_account
 
@@ -43,20 +44,20 @@ class TransferQueue:
         self._owner_user_id: int | None = None
         self._current: QueuedChat | None = None
         self._task: asyncio.Task | None = None
-        self._starting = False
+        self._starting = asyncio.Lock()  # held while start() is at work: the task does not exist yet
         self._cancelled = False
 
     @property
     def is_running(self) -> bool:
         """True from the first chat to the last, including the moments between two chats."""
-        return self._starting or (self._task is not None and not self._task.done())
+        return self._starting.locked() or (self._task is not None and not self._task.done())
 
     async def start(self, chats: list[QueuedChat], owner_user_id: int | None = None) -> str:
         """Record *chats* and begin with the first. *owner_user_id* as in ``TransferEngine.start``."""
         if self.is_running or self._engine.is_running:
             raise RuntimeError("A transfer is already in progress")
-        self._starting = True
-        try:
+        async with self._starting:
+            self._cancelled = False
             batch_id = uuid.uuid4().hex
             source_account = chats[0].config.source_account
             source_id = await self._session_manager.get_account_id(source_account)
@@ -78,10 +79,8 @@ class TransferQueue:
             self.stopped_reason = None
             self._owner_user_id = owner_user_id
             self._current = None
-            self._cancelled = False
+            # Cancelled meanwhile: the task then only records that.
             self._task = asyncio.create_task(self._run())
-        finally:
-            self._starting = False
         return batch_id
 
     # ── Control ───────────────────────────────────────
@@ -106,7 +105,13 @@ class TransferQueue:
         if not self.is_running:
             return
         self.cancel()
-        await asyncio.wait({self._task})
+        await self._wait()
+
+    async def _wait(self) -> None:
+        async with self._starting:
+            pass  # a queue that is only being started has no task to wait for yet
+        if self._task is not None:
+            await asyncio.wait({self._task})
 
     async def interrupt(self) -> None:
         """End without deciding anything: the process is stopping, and the next one offers to continue."""
@@ -141,16 +146,22 @@ class TransferQueue:
             chat.status = self._engine.status
             chat.progress = self._engine.progress.model_copy()
             self._current = None
-            if self._engine.account_error:
-                # The next chat would end the same way. Left for when the account works again.
+            if self._engine.account_error or self._engine.crashed:
+                # The next chat would end the same way. This one and the rest are
+                # left for when the account, or this server, works again.
                 self.stopped_reason = self._engine.progress.last_error
+                chat.status = TransferStatus.queued
                 break
         self._current = None
 
         left = [chat for chat in self.chats if chat.status == TransferStatus.queued]
         for chat in left:
             chat.status = TransferStatus.cancelled if self._cancelled else TransferStatus.interrupted
-        await self._record(left)
+        try:
+            await self._record(left)
+        except (OSError, sqlite3.Error):
+            # The next start of the server marks them as interrupted.
+            logger.exception("Could not record the chats left in the queue")
 
     async def _record(self, chats: list[QueuedChat]) -> None:
         """Write the status of chats that no job runs for."""
@@ -158,7 +169,7 @@ class TransferQueue:
             return
         db = await get_db()
         try:
-            await set_queued_transfers_status(db, [chat.job_id for chat in chats], chats[0].status.value)
+            await set_transfers_status(db, [chat.job_id for chat in chats], chats[0].status.value)
         finally:
             await db.close()
 

@@ -4,11 +4,13 @@
 |-------------------------------------|------------------|---------------------------------|
 | it completes, fails, or is skipped  | recorded         | go on                           |
 | the queue is cancelled              | cancelled        | cancelled                       |
-| an account stops working            | failed           | interrupted, can be continued   |
+| an account stops working            | interrupted      | interrupted, continued together |
+| the server fails (its database)     | interrupted      | interrupted, continued together |
 | the server restarts                 | interrupted      | interrupted, continued together |
 """
 
 import asyncio
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +19,7 @@ import pytest
 from telethon import errors
 from telethon.tl import types
 
+from app import transfer_engine, transfer_queue
 from app.rate_limiter import RateLimiter
 from app.routes.auth import limiter
 
@@ -300,18 +303,47 @@ async def test_a_discarded_queue_is_not_offered_again(hosted):
     assert await _rows(hosted, "status") == [("cancelled",)] * 3
 
 
-async def test_an_account_that_stops_working_leaves_the_rest_for_later():
+async def test_an_account_that_stops_working_leaves_its_chat_and_the_rest_for_later():
     """Going on would fail every chat for the same reason."""
     accounts = Accounts()
-    accounts.failing_on(21, errors.AuthKeyUnregisteredError(request=None))
+    accounts.failing_on(22, errors.AuthKeyUnregisteredError(request=None))
     async with Server(hosted_application(), accounts) as server:
         await _create(server)
         snapshot = await _finished(server)
         offered = await server.interrupted()
+        accounts.dest.forward_messages = AsyncMock(return_value=None)  # logged in again
+        await server.http.post(f"/api/transfer/interrupted/{offered['job_id']}/continue")
+        continued = await _finished(server)
 
-    assert _statuses(snapshot) == [(10, "completed"), (20, "failed"), (30, "interrupted")]
+    assert _statuses(snapshot) == [(10, "completed"), (20, "interrupted"), (30, "interrupted")]
     assert snapshot["stopped_reason"] == "Auth key expired — re-login required"
-    assert (offered["source_chat_id"], offered["chats_left"]) == (30, 1)
+    assert snapshot["chats"][1]["error"] == "Auth key expired — re-login required"
+    assert (offered["source_chat_id"], offered["chats_left"], offered["transferred_count"]) == (20, 2, 1)
+    assert accounts.forwarded_ids == [22, 31, 32]
+    assert _statuses(continued) == [(20, "completed"), (30, "completed")]
+
+
+@pytest.mark.parametrize("fails_at", ["get_db", "record_message"])
+async def test_a_database_that_fails_ends_the_queue_with_a_reason_and_keeps_the_rest(monkeypatch, fails_at):
+    accounts = Accounts()
+    async with Server(hosted_application(), accounts) as server:
+        engine, works = server.ctx.engine, getattr(transfer_engine, fails_at)
+
+        async def broken_for_the_second(*args, **kwargs):
+            # status: the job is under way, not only being recorded
+            if engine.config.source_chat_id == 20 and engine.status == "running":
+                raise sqlite3.OperationalError("disk I/O error")
+            return await works(*args, **kwargs)
+
+        monkeypatch.setattr(transfer_engine, fails_at, broken_for_the_second)
+        await _create(server)
+        snapshot = await _finished(server)
+        offered = await server.interrupted()
+
+    assert _statuses(snapshot) == [(10, "completed"), (20, "interrupted"), (30, "interrupted")]
+    assert (snapshot["is_running"], snapshot["stopped_reason"]) == (False, "Unexpected error")
+    assert (offered["source_chat_id"], offered["chats_left"]) == (20, 2)
+    assert not {31, 32} & set(accounts.forwarded_ids)  # they could not have been recorded
 
 
 async def test_another_user_cannot_see_or_continue_the_queue(hosted):
@@ -356,6 +388,36 @@ async def test_deleting_my_data_stops_the_queue_and_leaves_no_record(hosted):
     assert resp.status_code == 200
     assert running is False
     assert await _rows(hosted, "status") == []
+
+
+@pytest.mark.parametrize("earlier_queue", [False, True])
+async def test_a_queue_that_is_only_being_started_can_be_stopped(hosted, monkeypatch, earlier_queue):
+    accounts = Accounts()
+    async with Server(hosted_application(), accounts) as server:
+        if earlier_queue:
+            await _create(server, [30])
+            await _finished(server)
+            accounts.dest.forward_messages.reset_mock()
+        recording, go_on = asyncio.Event(), asyncio.Event()
+        record = transfer_queue.create_transfer_batch
+
+        async def slow_record(*args, **kwargs):
+            recording.set()
+            await go_on.wait()
+            await record(*args, **kwargs)
+
+        monkeypatch.setattr(transfer_queue, "create_transfer_batch", slow_record)
+        creating = asyncio.create_task(_create(server, [10, 20]))
+        await asyncio.wait_for(recording.wait(), timeout=2)
+        stopping = asyncio.create_task(server.ctx.queue.stop())
+        await asyncio.sleep(0.01)
+        assert not stopping.done()  # whoever stops it deletes its records next
+        go_on.set()
+        await asyncio.wait_for(asyncio.gather(creating, stopping), timeout=2)
+
+        assert server.ctx.queue.is_running is False
+        assert accounts.forwarded_ids == []
+        assert (await _rows(hosted, "status"))[-2:] == [("cancelled",)] * 2
 
 
 # ── A single-user instance stopping ───────────────────────────────────

@@ -77,6 +77,31 @@ async def test_a_finished_transfer_is_listed_with_its_outcome():
     assert (history["total"], history["has_more"]) == (1, False)
 
 
+async def test_a_transfer_cut_short_by_a_restart_shows_what_it_did():
+    """It never got to write its own counters."""
+    application, accounts = hosted_application(), _accounts()
+    reached = asyncio.Event()
+
+    async def forward(entity, msg_id, source):
+        if msg_id == 2:
+            raise errors.MediaCaptionTooLongError(request=None)
+        if msg_id == 3:
+            reached.set()
+            await asyncio.Event().wait()
+
+    accounts.dest.forward_messages = AsyncMock(side_effect=forward)
+    async with Server(application, accounts) as server:
+        await server.start_job()
+        await asyncio.wait_for(reached.wait(), timeout=2)
+        cookie = server.cookie
+
+    async with Server(application, _accounts(), cookie) as server:
+        [job] = (await _history(server))["jobs"]
+
+    assert job["status"] == "interrupted"
+    assert (job["total_messages"], job["transferred_count"], job["skipped_count"]) == (3, 1, 1)
+
+
 async def test_messages_that_could_not_be_sent_are_listed_with_the_reason():
     accounts = _accounts()
     _refuse(accounts, 1, 3)

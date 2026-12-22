@@ -286,11 +286,11 @@ async def create_transfer_batch(
     await db.commit()
 
 
-async def set_queued_transfers_status(db: aiosqlite.Connection, job_ids: list[str], status: str) -> None:
-    """Move jobs that never started to *status*."""
+async def set_transfers_status(db: aiosqlite.Connection, job_ids: list[str], status: str) -> None:
+    """Move jobs that are not running (any more) to *status*."""
     now = _now()
     await db.executemany(
-        "UPDATE transfers SET status = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+        "UPDATE transfers SET status = ?, updated_at = ? WHERE id = ?",
         [(status, now, job_id) for job_id in job_ids],
     )
     await db.commit()
@@ -566,14 +566,25 @@ async def reopen_interrupted_transfers(db: aiosqlite.Connection, transfer_ids: l
 async def get_transfer_history(
     db: aiosqlite.Connection, owner_user_id: int | None, limit: int = 50, offset: int = 0
 ) -> list[dict]:
-    """The owner's jobs, newest first; the chats of one queue stay together, in their order."""
+    """The owner's jobs, newest first; the chats of one queue stay together, in their order.
+
+    A job writes its counters when it ends. One that is running or was cut
+    short is counted from its message records.
+    """
+    counts = ", ".join(
+        f"""CASE WHEN status IN ('completed', 'failed', 'cancelled') THEN {status}_count
+            ELSE (SELECT COUNT(*) FROM messages m WHERE m.transfer_id = transfers.id AND m.status = '{recorded_as}')
+            END AS {status}_count"""
+        for status, recorded_as in (("transferred", "done"), ("failed", "failed"), ("skipped", "skipped"))
+    )
     cursor = await db.execute(
-        """SELECT id, source_chat_id, dest_chat_id, mode, target_type, batch_id,
+        # The inserted text is made of the constants above.
+        f"""SELECT id, source_chat_id, dest_chat_id, mode, target_type, batch_id,
                   COALESCE(json_extract(config_json, '$.source_account'), 'account_a') AS source_account,
-                  status, total_messages, transferred_count, failed_count, skipped_count,
+                  status, total_messages, {counts},
                   created_at, updated_at
            FROM transfers WHERE owner_user_id IS ?
-           ORDER BY created_at DESC, batch_id, batch_position LIMIT ? OFFSET ?""",
+           ORDER BY created_at DESC, batch_id, batch_position LIMIT ? OFFSET ?""",  # nosec B608
         (owner_user_id, limit, offset),
     )
     rows = await cursor.fetchall()

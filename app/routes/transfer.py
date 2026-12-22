@@ -10,8 +10,9 @@ import io
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from telethon import errors as tg_errors
 
@@ -23,6 +24,8 @@ from ..database import (
     get_interrupted_transfer,
     get_transfer_count,
     get_transfer_history,
+    get_transfer_settings,
+    get_unsent_messages,
     reopen_interrupted_transfers,
 )
 from ..entities import ChatNotFoundError, resolve_peer
@@ -293,6 +296,38 @@ async def _interrupted_job(request: Request) -> dict | None:
     }
 
 
+async def _settings_for_same_accounts(sm, rows: list[dict]) -> list[TransferJobCreate]:
+    """The recorded settings of these jobs, if the Telegram accounts they ran with are logged in.
+
+    The records of what was transferred are only valid for those accounts.
+    """
+    configs = [TransferJobCreate.model_validate_json(row["config_json"]) for row in rows]
+    source_account = configs[0].source_account
+    target_account = opposite_account(source_account)
+    for account in (source_account, target_account):
+        if not await sm.is_authorized(account):
+            raise HTTPException(400, f"Account ({account}) not logged in")
+    if rows[0]["source_account_id"] is not None and (
+        await sm.get_account_id(source_account) != rows[0]["source_account_id"]
+        or await sm.get_account_id(target_account) != rows[0]["dest_account_id"]
+    ):
+        raise HTTPException(
+            409, "This transfer was started with different Telegram accounts than the ones logged in now"
+        )
+    return configs
+
+
+async def _start_again(request: Request, sm, configs: list[TransferJobCreate], *, as_queue: bool) -> dict:
+    """Start jobs with recorded settings; what was already transferred is skipped."""
+    owner = await _owner(request)
+    if not as_queue:
+        return {"job_id": await (await _get_engine(request)).start(configs[0], owner_user_id=owner)}
+    chat_ids = [config.source_chat_id for config in configs]
+    titles = await _chat_titles(sm.get_client(configs[0].source_account), chat_ids)
+    chats = [QueuedChat(config=config, title=titles.get(config.source_chat_id, "")) for config in configs]
+    return {"batch_id": await (await _get_queue(request)).start(chats, owner_user_id=owner)}
+
+
 @router.post("/interrupted/{job_id}/continue")
 async def continue_interrupted_job(request: Request, job_id: str):
     """Start an interrupted job again with its settings; it skips what was already transferred.
@@ -300,7 +335,6 @@ async def continue_interrupted_job(request: Request, job_id: str):
     A job of a queue brings the rest of the queue with it.
     """
     sm = await resolve_session_manager(request)
-    engine = await _get_engine(request)
     owner = await _owner(request)
     await _refuse_while_busy(request)
 
@@ -309,35 +343,13 @@ async def continue_interrupted_job(request: Request, job_id: str):
         rows = await get_interrupted_group(db, job_id, owner)
         if not rows:
             raise HTTPException(404, "No interrupted transfer with this id")
-        configs = [TransferJobCreate.model_validate_json(row["config_json"]) for row in rows]
-
-        source_account = configs[0].source_account
-        target_account = opposite_account(source_account)
-        for account in (source_account, target_account):
-            if not await sm.is_authorized(account):
-                raise HTTPException(400, f"Account ({account}) not logged in")
-        # The job's records are only valid for the Telegram accounts it ran with.
-        if rows[0]["source_account_id"] is not None and (
-            await sm.get_account_id(source_account) != rows[0]["source_account_id"]
-            or await sm.get_account_id(target_account) != rows[0]["dest_account_id"]
-        ):
-            raise HTTPException(
-                409, "This transfer was started with different Telegram accounts than the ones logged in now"
-            )
-
-        in_queue = rows[0]["batch_id"] is not None
-        titles = {}
-        if in_queue:
-            titles = await _chat_titles(sm.get_client(source_account), [row["source_chat_id"] for row in rows])
+        configs = await _settings_for_same_accounts(sm, rows)
 
         ids = [row["id"] for row in rows]
         if not await close_interrupted_transfers(db, ids, owner, "continued"):
             raise HTTPException(404, "No interrupted transfer with this id")
         try:
-            if in_queue:
-                chats = [QueuedChat(config=c, title=titles.get(c.source_chat_id, "")) for c in configs]
-                return {"batch_id": await (await _get_queue(request)).start(chats, owner_user_id=owner)}
-            return {"job_id": await engine.start(configs[0], owner_user_id=owner)}
+            return await _start_again(request, sm, configs, as_queue=rows[0]["batch_id"] is not None)
         except BaseException:
             await reopen_interrupted_transfers(db, ids)  # nothing started: leave it on offer
             raise
@@ -475,41 +487,71 @@ async def target_chats(
     return {"chats": chats}
 
 
-# ── History (SINGLE_USER_MODE only) ──────────────────────────────────
+# ── History ──────────────────────────────────────────────────────────
+
+_HISTORY_PAGE = 20
+_UNSENT_LIMIT = 500  # messages listed per job; the export has all of them
 
 
 @router.get("/history")
-async def transfer_history(request: Request, page: int = 1):
-    """Show transfer history (only available in single-user mode)."""
-    s = get_settings()
-    if not s.single_user_mode:
-        raise HTTPException(404, "History not available in multi-user mode")
-
-    per_page = 20
+async def transfer_history(request: Request, page: int = Query(1, ge=1)):
+    """The caller's earlier transfers, newest first."""
+    owner = await _owner(request)
     db = await get_db()
     try:
-        total = await get_transfer_count(db)
-        jobs = await get_transfer_history(db, limit=per_page, offset=(page - 1) * per_page)
+        total = await get_transfer_count(db, owner)
+        jobs = await get_transfer_history(db, owner, limit=_HISTORY_PAGE, offset=(page - 1) * _HISTORY_PAGE)
     finally:
         await db.close()
 
+    return {"jobs": jobs, "page": page, "total": total, "has_more": page * _HISTORY_PAGE < total}
+
+
+@router.get("/history/{job_id}/unsent")
+async def unsent_messages(request: Request, job_id: str):
+    """The messages a job could not transfer, and why."""
+    db = await get_db()
+    try:
+        if not await get_transfer_settings(db, job_id, await _owner(request)):
+            raise HTTPException(404, "No transfer with this id")
+        rows = await get_unsent_messages(db, job_id, _UNSENT_LIMIT + 1)
+    finally:
+        await db.close()
     return {
-        "jobs": jobs,
-        "page": page,
-        "total": total,
-        "has_more": page * per_page < total,
+        "messages": [
+            {"message_id": row["source_msg_id"], "status": row["status"], "reason": row["error"]}
+            for row in rows[:_UNSENT_LIMIT]
+        ],
+        "has_more": len(rows) > _UNSENT_LIMIT,
     }
 
 
-@router.get("/history/{job_id}/export")
-async def export_job(request: Request, job_id: str, fmt: str = "csv"):
-    """Export transfer message log as CSV or JSON (only available in single-user mode)."""
-    s = get_settings()
-    if not s.single_user_mode:
-        raise HTTPException(404, "Export not available in multi-user mode")
+@router.post("/history/{job_id}/repeat")
+async def repeat_job(request: Request, job_id: str, whole_batch: bool = False):
+    """Run an earlier transfer again: it sends what is new, and what could not be sent then.
 
+    With *whole_batch*, every chat that was transferred together with this one.
+    """
+    sm = await resolve_session_manager(request)
+    await _refuse_while_busy(request)
     db = await get_db()
     try:
+        rows = await get_transfer_settings(db, job_id, await _owner(request), whole_batch=whole_batch)
+    finally:
+        await db.close()
+    if not rows:
+        raise HTTPException(404, "No transfer with this id")
+    configs = await _settings_for_same_accounts(sm, rows)
+    return await _start_again(request, sm, configs, as_queue=whole_batch and rows[0]["batch_id"] is not None)
+
+
+@router.get("/history/{job_id}/export")
+async def export_job(request: Request, job_id: str, fmt: Literal["csv", "json"] = "csv"):
+    """Export a transfer's message log (ids and outcomes, no content) as CSV or JSON."""
+    db = await get_db()
+    try:
+        if not await get_transfer_settings(db, job_id, await _owner(request)):
+            raise HTTPException(404, "No transfer with this id")
         cursor = await db.execute(
             """SELECT source_msg_id, dest_msg_id, status, error, created_at
                FROM messages WHERE transfer_id = ? ORDER BY source_msg_id""",

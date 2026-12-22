@@ -6,8 +6,8 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 import app.user_context as uc
+from app.routes import chats, transfer, user
 from app.routes import setup as setup_routes
-from app.routes import transfer, user
 from app.transfer_engine import TransferEngine
 from app.transfer_queue import TransferQueue
 
@@ -17,6 +17,7 @@ from .engine_harness import SOURCE_CHAT_ID, FakeAccounts
 def hosted_application() -> FastAPI:
     application = FastAPI()
     application.include_router(transfer.router)
+    application.include_router(chats.router)
     application.include_router(setup_routes.router)
     application.include_router(user.router)
     return application

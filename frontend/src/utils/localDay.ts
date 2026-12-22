@@ -1,3 +1,5 @@
+import i18n from 'i18next';
+
 /**
  * Dates the user picks are calendar days in their own time zone. The API takes
  * instants, so a day becomes the instants at which it starts and ends locally.
@@ -20,5 +22,5 @@ export function endOfLocalDay(day: Date): string {
 
 /** How an instant from the functions above is shown back to the user. */
 export function formatLocalDay(isoInstant: string): string {
-  return new Date(isoInstant).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return new Date(isoInstant).toLocaleDateString(i18n.language, { year: 'numeric', month: 'short', day: 'numeric' });
 }

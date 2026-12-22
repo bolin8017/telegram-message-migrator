@@ -1,3 +1,5 @@
+import i18n from 'i18next';
+
 /** How fast a transfer runs, as reported by the server with the message estimate. */
 export interface TransferPace {
   daily_cap: number;
@@ -12,20 +14,23 @@ const DAY = 86400;
 
 /** "under a minute", "40 min", "2 h 15 min", "3 days", "1 day 5 h". */
 export function formatDuration(totalSeconds: number): string {
-  const minutes = Math.round(totalSeconds / 60);
-  if (minutes < 1) return 'under a minute';
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours === 0) return `${rest} min`;
-  if (hours < 24) return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
-  const days = Math.floor(hours / 24);
-  const dayText = days === 1 ? '1 day' : `${days} days`;
-  return hours % 24 === 0 ? dayText : `${dayText} ${hours % 24} h`;
+  const total = Math.round(totalSeconds / 60);
+  if (total < 1) return i18n.t('duration.underMinute');
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  if (hours === 0) return i18n.t('duration.minutes', { count: minutes });
+  if (hours < 24) {
+    return minutes === 0
+      ? i18n.t('duration.hours', { count: hours })
+      : i18n.t('duration.hoursMinutes', { hours, minutes });
+  }
+  const days = i18n.t('duration.days', { count: Math.floor(hours / 24) });
+  return hours % 24 === 0 ? days : i18n.t('duration.daysHours', { days, hours: hours % 24 });
 }
 
 /** An instant in the reader's own time zone: "Sat, Jan 16, 08:00 PM". */
 export function formatLocalTime(isoInstant: string): string {
-  return new Date(isoInstant).toLocaleString(undefined, {
+  return new Date(isoInstant).toLocaleString(i18n.language, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -52,28 +57,29 @@ export function describeTransferDuration(
   totalIsLowerBound = false,
 ): string {
   if (total <= 0) return '';
+  const number = (value: number) => value.toLocaleString(i18n.language);
   const count = pace.max_messages != null ? Math.min(total, pace.max_messages) : total;
   const limited = count < total;
-  const limit = limited
-    ? `One job transfers at most ${count.toLocaleString()} messages; the rest needs another job afterwards. `
-    : '';
+  const limit = number(count);
   const perMessage = pace.seconds_per_message[mode];
   // Copy speed depends on file sizes (the server's figure is for text only), and
   // the count itself may be a lower bound when the estimate stopped reading early.
-  const qualifier = mode === 'copy' || (totalIsLowerBound && !limited) ? 'at least' : 'about';
+  const isLowerBound = mode === 'copy' || (totalIsLowerBound && !limited);
+  const qualifier = i18n.t(isLowerBound ? 'duration.atLeast' : 'duration.about');
+  const sentences = limited ? [i18n.t('duration.jobLimit', { limit })] : [];
   if (count <= pace.daily_cap) {
-    const what = limited ? `The first ${count.toLocaleString()} take` : 'Takes';
-    return `${limit}${what} ${qualifier} ${formatDuration(count * perMessage)} at the current rate limits.`;
+    const duration = formatDuration(count * perMessage);
+    sentences.push(i18n.t(limited ? 'duration.firstTake' : 'duration.takes', { limit, qualifier, duration }));
+  } else {
+    const fullDays = Math.floor((count - 1) / pace.daily_cap);
+    const duration = formatDuration(fullDays * DAY + (count - fullDays * pace.daily_cap) * perMessage);
+    const cap = number(pace.daily_cap);
+    sentences.push(
+      i18n.t(limited ? 'duration.dailyCapFirst' : 'duration.dailyCap', { cap, limit, qualifier, duration }),
+      i18n.t('duration.byItself'),
+    );
+    if (pace.session_days != null) sentences.push(i18n.t('duration.visit', { count: pace.session_days }));
   }
-  const fullDays = Math.floor((count - 1) / pace.daily_cap);
-  const lastBatch = count - fullDays * pace.daily_cap;
-  const duration = formatDuration(fullDays * DAY + lastBatch * perMessage);
-  const what = limited ? `the first ${count.toLocaleString()} take` : 'this takes';
-  const visit =
-    pace.session_days != null ? ` The job ends if you do not open this site for ${pace.session_days} days.` : '';
-  return (
-    `${limit}At most ${pace.daily_cap.toLocaleString()} messages are sent per day, so ${what} ${qualifier} ${duration}. ` +
-    'The job waits for each new day and continues by itself. ' +
-    `After a server restart it waits for you to continue it from this page.${visit}`
-  );
+  // Chinese sentences follow each other without a space.
+  return sentences.join(i18n.language === 'zh-TW' ? '' : ' ');
 }

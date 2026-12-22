@@ -1,56 +1,46 @@
+import { useTranslation } from 'react-i18next';
+
 interface WelcomeStepProps {
   onNext: () => void;
+  /** Hosted instance: visitors bring their own API credentials. */
+  needsCredentials: boolean;
 }
 
-export default function WelcomeStep({ onNext }: WelcomeStepProps) {
+export default function WelcomeStep({ onNext, needsCredentials }: WelcomeStepProps) {
+  const { t } = useTranslation();
+  const needs = [
+    { what: t('welcome.accounts'), why: t('welcome.accountsWhy') },
+    ...(needsCredentials ? [{ what: t('welcome.credentials'), why: t('welcome.credentialsWhy') }] : []),
+    { what: t('welcome.phone'), why: t('welcome.phoneWhy') },
+  ];
+
   return (
     <div className="space-y-6">
       <div className="text-center">
-        <h2 className="text-2xl font-bold">Welcome to Telegram Message Migrator</h2>
-        <p className="mt-2 text-base-content/70">
-          Migrate messages between two Telegram accounts safely and efficiently.
-        </p>
+        <h2 className="text-2xl font-bold">{t('welcome.title')}</h2>
+        <p className="mt-2 text-base-content/70">{t('welcome.subtitle')}</p>
       </div>
 
       <div className="divider" />
 
       <div>
-        <h3 className="text-lg font-semibold mb-3">What you'll need</h3>
-        <ul className="space-y-2">
-          <li className="flex items-start gap-2">
-            <span className="badge badge-primary badge-sm mt-1">1</span>
-            <span>
-              <strong>Two Telegram accounts</strong> — a source account and a
-              destination account
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="badge badge-primary badge-sm mt-1">2</span>
-            <span>
-              <strong>API credentials</strong> from{' '}
-              <a
-                href="https://my.telegram.org"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="link link-primary"
-              >
-                my.telegram.org
-              </a>
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <span className="badge badge-primary badge-sm mt-1">3</span>
-            <span>
-              <strong>Verification codes</strong> — sent to your Telegram app
-              when you log in
-            </span>
-          </li>
+        <h3 className="text-lg font-semibold mb-3">{t('welcome.needTitle')}</h3>
+        <ul className="space-y-3">
+          {needs.map(({ what, why }, i) => (
+            <li key={what} className="flex items-start gap-3">
+              <span className="badge badge-primary badge-sm mt-1">{i + 1}</span>
+              <div>
+                <p className="font-semibold">{what}</p>
+                <p className="text-sm text-base-content/70">{why}</p>
+              </div>
+            </li>
+          ))}
         </ul>
       </div>
 
       <div className="card-actions justify-end pt-4">
         <button className="btn btn-primary" onClick={onNext}>
-          Let's Get Started
+          {t('welcome.start')}
         </button>
       </div>
     </div>

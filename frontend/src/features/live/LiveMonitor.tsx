@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import { startLive, stopLive, getLiveStatus } from '../../api/live';
 import { listChats } from '../../api/chats';
 import { getTargetChats } from '../../api/transfer';
@@ -11,6 +12,7 @@ type LiveMode = 'forward' | 'copy';
 type LiveTargetType = 'saved_messages' | 'manual';
 
 export default function LiveMonitor() {
+  const { t, i18n } = useTranslation();
   const active = useLiveStore((s) => s.active);
   const sourceChatId = useLiveStore((s) => s.sourceChatId);
   const mode = useLiveStore((s) => s.mode);
@@ -39,9 +41,9 @@ export default function LiveMonitor() {
       .then((s) => setStatus(s))
       .catch((err) => {
         console.error('Failed to fetch live status:', err);
-        setSubmitError('Failed to load live forwarding status.');
+        setSubmitError(t('live.statusFailed'));
       });
-  }, [setStatus]);
+  }, [setStatus, t]);
 
   // ── Source chats query (Account A) ────────────────────
   const { data: sourceChatsData, isLoading: sourceChatsLoading } = useQuery({
@@ -77,7 +79,7 @@ export default function LiveMonitor() {
       if (error instanceof ApiError) {
         setSubmitError(error.detail);
       } else {
-        setSubmitError('An unexpected error occurred.');
+        setSubmitError(t('common.unexpectedError'));
       }
     },
   });
@@ -92,7 +94,7 @@ export default function LiveMonitor() {
       if (error instanceof ApiError) {
         setSubmitError(error.detail);
       } else {
-        setSubmitError('Failed to stop monitoring.');
+        setSubmitError(t('live.stopFailed'));
       }
     },
   });
@@ -102,12 +104,12 @@ export default function LiveMonitor() {
     setSubmitError(null);
 
     if (!selectedSourceChatId) {
-      setSubmitError('Please select a source chat.');
+      setSubmitError(t('live.needSource'));
       return;
     }
 
     if (targetType === 'manual' && !targetChatId) {
-      setSubmitError('Please select a target chat.');
+      setSubmitError(t('live.needTarget'));
       return;
     }
 
@@ -130,7 +132,7 @@ export default function LiveMonitor() {
   // ── Resolve source chat name ──────────────────────────
   const sourceChatName =
     sourceChats.find((c) => c.id === sourceChatId)?.title ??
-    (sourceChatId ? `Chat ${sourceChatId}` : 'Unknown');
+    (sourceChatId ? t('live.chatNumber', { id: sourceChatId }) : t('live.unknown'));
 
   // ── Active state ──────────────────────────────────────
   if (active) {
@@ -138,32 +140,32 @@ export default function LiveMonitor() {
       <div className="card bg-base-100 shadow-xs">
         <div className="card-body">
           <div className="flex items-center gap-3">
-            <h2 className="card-title text-lg">Live Forwarding</h2>
-            <span className="badge badge-success animate-pulse">LIVE</span>
+            <h2 className="card-title text-lg">{t('live.title')}</h2>
+            <span className="badge badge-success animate-pulse">{t('live.badge')}</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm mt-2">
             <div>
-              <span className="font-medium">Source:</span> {sourceChatName}
+              <span className="font-medium">{t('live.activeSource')}</span> {sourceChatName}
             </div>
             <div>
-              <span className="font-medium">Mode:</span>{' '}
-              {mode === 'forward' ? 'Forward mode' : 'Copy mode'}
+              <span className="font-medium">{t('live.activeMode')}</span>{' '}
+              {mode === 'forward' ? t('live.forward') : t('live.copy')}
             </div>
           </div>
 
           {/* Stats */}
           <div className="flex gap-4 mt-2">
             <div className="stat bg-base-200 rounded-box p-3">
-              <div className="stat-title text-xs">Forwarded</div>
+              <div className="stat-title text-xs">{t('live.forwarded')}</div>
               <div className="stat-value text-lg">
-                {(stats.forwarded ?? 0).toLocaleString()}
+                {(stats.forwarded ?? 0).toLocaleString(i18n.language)}
               </div>
             </div>
             <div className="stat bg-base-200 rounded-box p-3">
-              <div className="stat-title text-xs">Errors</div>
+              <div className="stat-title text-xs">{t('live.errors')}</div>
               <div className="stat-value text-lg text-error">
-                {(stats.failed ?? 0).toLocaleString()}
+                {(stats.failed ?? 0).toLocaleString(i18n.language)}
               </div>
             </div>
           </div>
@@ -182,7 +184,7 @@ export default function LiveMonitor() {
               {stopMutation.isPending && (
                 <span className="loading loading-spinner loading-sm" />
               )}
-              Stop Monitoring
+              {t('live.stop')}
             </button>
           </div>
         </div>
@@ -194,17 +196,18 @@ export default function LiveMonitor() {
   return (
     <div className="card bg-base-100 shadow-xs">
       <div className="card-body">
-        <h2 className="card-title text-lg">Live Forwarding</h2>
+        <h2 className="card-title text-lg">{t('live.title')}</h2>
+        <p className="text-sm text-base-content/70">{t('live.intro')}</p>
 
         {/* ── Source chat ─────────────────────────────── */}
         <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="text-sm text-base-content font-medium">Source Chat</span>
+            <span className="text-sm text-base-content font-medium">{t('live.source')}</span>
           </label>
           {sourceChatsLoading ? (
             <div className="flex items-center gap-2 p-2 text-sm text-base-content/60">
               <span className="loading loading-spinner loading-xs" />
-              Loading chats...
+              {t('live.loadingChats')}
             </div>
           ) : (
             <select
@@ -216,7 +219,7 @@ export default function LiveMonitor() {
                 )
               }
             >
-              <option value="">Select a chat...</option>
+              <option value="">{t('live.selectChat')}</option>
               {sourceChats.map((chat) => (
                 <option key={chat.id} value={chat.id}>
                   {chat.title}
@@ -229,7 +232,7 @@ export default function LiveMonitor() {
         {/* ── Mode ───────────────────────────────────── */}
         <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="text-sm text-base-content font-medium">Mode</span>
+            <span className="text-sm text-base-content font-medium">{t('live.mode')}</span>
           </label>
           <div className="flex gap-4">
             <label className="label cursor-pointer gap-2">
@@ -240,7 +243,7 @@ export default function LiveMonitor() {
                 checked={formMode === 'forward'}
                 onChange={() => setFormMode('forward')}
               />
-              <span className="text-sm text-base-content">Forward</span>
+              <span className="text-sm text-base-content">{t('live.forward')}</span>
             </label>
             <label className="label cursor-pointer gap-2">
               <input
@@ -250,7 +253,7 @@ export default function LiveMonitor() {
                 checked={formMode === 'copy'}
                 onChange={() => setFormMode('copy')}
               />
-              <span className="text-sm text-base-content">Copy</span>
+              <span className="text-sm text-base-content">{t('live.copy')}</span>
             </label>
           </div>
         </div>
@@ -258,7 +261,7 @@ export default function LiveMonitor() {
         {/* ── Target type ────────────────────────────── */}
         <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="text-sm text-base-content font-medium">Target</span>
+            <span className="text-sm text-base-content font-medium">{t('live.target')}</span>
           </label>
           <div className="flex gap-4">
             <label className="label cursor-pointer gap-2">
@@ -272,7 +275,7 @@ export default function LiveMonitor() {
                   setTargetChatId(undefined);
                 }}
               />
-              <span className="text-sm text-base-content">Saved Messages</span>
+              <span className="text-sm text-base-content">{t('live.savedMessages')}</span>
             </label>
             <label className="label cursor-pointer gap-2">
               <input
@@ -282,7 +285,7 @@ export default function LiveMonitor() {
                 checked={targetType === 'manual'}
                 onChange={() => setTargetType('manual')}
               />
-              <span className="text-sm text-base-content">Specific Chat</span>
+              <span className="text-sm text-base-content">{t('live.specificChat')}</span>
             </label>
           </div>
         </div>
@@ -291,12 +294,12 @@ export default function LiveMonitor() {
         {targetType === 'manual' && (
           <div className="flex flex-col gap-1.5">
             <label className="label">
-              <span className="text-sm text-base-content">Target Chat</span>
+              <span className="text-sm text-base-content">{t('live.targetChat')}</span>
             </label>
             {targetChatsLoading ? (
               <div className="flex items-center gap-2 p-2 text-sm text-base-content/60">
                 <span className="loading loading-spinner loading-xs" />
-                Loading chats...
+                {t('live.loadingChats')}
               </div>
             ) : (
               <select
@@ -308,7 +311,7 @@ export default function LiveMonitor() {
                   )
                 }
               >
-                <option value="">Select a chat...</option>
+                <option value="">{t('live.selectChat')}</option>
                 {targetChats.map((chat) => (
                   <option key={chat.id} value={chat.id}>
                     {chat.title}
@@ -322,7 +325,7 @@ export default function LiveMonitor() {
         {/* ── Content filters ────────────────────────── */}
         <div className="flex flex-col gap-1.5">
           <label className="label">
-            <span className="text-sm text-base-content font-medium">Content Filters</span>
+            <span className="text-sm text-base-content font-medium">{t('live.filters')}</span>
           </label>
           <div className="flex gap-4 flex-wrap">
             <label className="label cursor-pointer gap-2">
@@ -332,7 +335,7 @@ export default function LiveMonitor() {
                 checked={includeText}
                 onChange={(e) => setIncludeText(e.target.checked)}
               />
-              <span className="text-sm text-base-content">Include text</span>
+              <span className="text-sm text-base-content">{t('live.includeText')}</span>
             </label>
             <label className="label cursor-pointer gap-2">
               <input
@@ -341,7 +344,7 @@ export default function LiveMonitor() {
                 checked={includeMedia}
                 onChange={(e) => setIncludeMedia(e.target.checked)}
               />
-              <span className="text-sm text-base-content">Include media</span>
+              <span className="text-sm text-base-content">{t('live.includeMedia')}</span>
             </label>
           </div>
         </div>
@@ -350,13 +353,13 @@ export default function LiveMonitor() {
         <div className="flex flex-col gap-1.5">
           <label className="label">
             <span className="text-sm text-base-content font-medium">
-              Keyword Whitelist (optional)
+              {t('live.whitelist')}
             </span>
           </label>
           <input
             type="text"
             className="input input-sm w-full"
-            placeholder="comma-separated keywords"
+            placeholder={t('live.keywordsPlaceholder')}
             value={keywordWhitelist}
             onChange={(e) => setKeywordWhitelist(e.target.value)}
           />
@@ -365,13 +368,13 @@ export default function LiveMonitor() {
         <div className="flex flex-col gap-1.5">
           <label className="label">
             <span className="text-sm text-base-content font-medium">
-              Keyword Blacklist (optional)
+              {t('live.blacklist')}
             </span>
           </label>
           <input
             type="text"
             className="input input-sm w-full"
-            placeholder="comma-separated keywords"
+            placeholder={t('live.keywordsPlaceholder')}
             value={keywordBlacklist}
             onChange={(e) => setKeywordBlacklist(e.target.value)}
           />
@@ -393,7 +396,7 @@ export default function LiveMonitor() {
             {startMutation.isPending && (
               <span className="loading loading-spinner loading-sm" />
             )}
-            Start Monitoring
+            {t('live.start')}
           </button>
         </div>
       </div>

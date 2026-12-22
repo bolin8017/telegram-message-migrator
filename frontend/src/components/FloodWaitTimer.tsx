@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 interface FloodWaitTimerProps {
   seconds: number;
@@ -6,6 +7,7 @@ interface FloodWaitTimerProps {
 }
 
 export default function FloodWaitTimer({ seconds, onExpire }: FloodWaitTimerProps) {
+  const { t } = useTranslation();
   const [remaining, setRemaining] = useState(seconds);
   // Latest callback, without restarting the countdown when the parent re-renders.
   const onExpireRef = useRef(onExpire);
@@ -30,7 +32,7 @@ export default function FloodWaitTimer({ seconds, onExpire }: FloodWaitTimerProp
   return (
     <div className="alert alert-warning">
       <span>
-        Rate limited by Telegram. Please wait {mins}:{secs.toString().padStart(2, '0')}
+        {t('floodWait.message', { time: `${mins}:${secs.toString().padStart(2, '0')}` })}
       </span>
     </div>
   );

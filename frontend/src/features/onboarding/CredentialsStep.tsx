@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Trans, useTranslation } from 'react-i18next';
 import { setupCredentials } from '../../api/setup';
 import { useAuthStore } from '../../stores/authStore';
 import { ApiError } from '../../api/client';
@@ -8,6 +9,7 @@ interface CredentialsStepProps {
 }
 
 export default function CredentialsStep({ onNext }: CredentialsStepProps) {
+  const { t } = useTranslation();
   const [apiId, setApiId] = useState('');
   const [apiHash, setApiHash] = useState('');
   const [showHash, setShowHash] = useState(false);
@@ -22,11 +24,11 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
 
     const parsedId = Number(apiId);
     if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      setError('API ID must be a positive integer.');
+      setError(t('credentials.badId'));
       return;
     }
     if (!apiHash.trim()) {
-      setError('API Hash is required.');
+      setError(t('credentials.badHash'));
       return;
     }
 
@@ -37,13 +39,9 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
       onNext();
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.status === 503) {
-          setError('Server is at capacity. Please try again later.');
-        } else {
-          setError(err.detail);
-        }
+        setError(err.detail);
       } else {
-        setError('An unexpected error occurred. Please try again.');
+        setError(t('common.unexpectedError'));
       }
     } finally {
       setLoading(false);
@@ -53,39 +51,40 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-bold">API Credentials</h2>
-        <p className="mt-1 text-base-content/70">
-          You need a Telegram API ID and Hash to connect your accounts.
-        </p>
+        <h2 className="text-2xl font-bold">{t('credentials.title')}</h2>
+        <p className="mt-1 text-base-content/70">{t('credentials.subtitle')}</p>
       </div>
 
-      <div className="alert alert-info">
-        <div>
-          <h3 className="font-semibold mb-2">How to get your credentials</h3>
-          <ol className="list-decimal list-inside space-y-1 text-sm">
-            <li>
-              Open{' '}
-              <a
-                href="https://my.telegram.org"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="link font-semibold"
-              >
-                my.telegram.org
-              </a>{' '}
-              in your browser
+      <div className="rounded-box bg-base-200 p-4 space-y-3 text-sm">
+        <h3 className="font-semibold text-base">{t('credentials.howTitle')}</h3>
+        <ol className="list-decimal list-outside ml-5 space-y-2">
+          {(['step1', 'step2', 'step3', 'step4'] as const).map((step) => (
+            <li key={step}>
+              <Trans
+                i18nKey={`credentials.${step}`}
+                components={{
+                  b: <strong />,
+                  site: (
+                    <a
+                      href="https://my.telegram.org"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="link link-primary font-semibold"
+                    />
+                  ),
+                }}
+              />
             </li>
-            <li>Log in with your phone number</li>
-            <li>
-              Go to <strong>"API development tools"</strong>
-            </li>
-            <li>Create an application (any name and short name will do)</li>
-            <li>
-              Copy the <strong>App api_id</strong> and{' '}
-              <strong>App api_hash</strong> values into the form below
-            </li>
-          </ol>
-        </div>
+          ))}
+        </ol>
+        <details>
+          <summary className="cursor-pointer font-medium">{t('credentials.troubleTitle')}</summary>
+          <p className="mt-1 text-base-content/70">{t('credentials.trouble')}</p>
+        </details>
+        <details>
+          <summary className="cursor-pointer font-medium">{t('credentials.whyTitle')}</summary>
+          <p className="mt-1 text-base-content/70">{t('credentials.why')}</p>
+        </details>
       </div>
 
       {error && (
@@ -97,13 +96,13 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="flex flex-col gap-1.5">
           <label className="label" htmlFor="api-id">
-            <span className="text-sm text-base-content">API ID</span>
+            <span className="text-sm text-base-content">{t('credentials.apiId')}</span>
           </label>
           <input
             id="api-id"
             type="number"
             className="input w-full"
-            placeholder="e.g. 12345678"
+            placeholder={t('credentials.idPlaceholder')}
             value={apiId}
             onChange={(e) => setApiId(e.target.value)}
             disabled={loading}
@@ -113,14 +112,14 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
 
         <div className="flex flex-col gap-1.5">
           <label className="label" htmlFor="api-hash">
-            <span className="text-sm text-base-content">API Hash</span>
+            <span className="text-sm text-base-content">{t('credentials.apiHash')}</span>
           </label>
           <div className="join w-full">
             <input
               id="api-hash"
               type={showHash ? 'text' : 'password'}
               className="input join-item w-full"
-              placeholder="e.g. a1b2c3d4e5f6..."
+              placeholder={t('credentials.hashPlaceholder')}
               value={apiHash}
               onChange={(e) => setApiHash(e.target.value)}
               disabled={loading}
@@ -131,7 +130,7 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
               className="btn join-item"
               onClick={() => setShowHash(!showHash)}
             >
-              {showHash ? 'Hide' : 'Show'}
+              {showHash ? t('credentials.hide') : t('credentials.show')}
             </button>
           </div>
         </div>
@@ -143,7 +142,7 @@ export default function CredentialsStep({ onNext }: CredentialsStepProps) {
             disabled={loading}
           >
             {loading && <span className="loading loading-spinner loading-sm" />}
-            Continue
+            {t('credentials.continue')}
           </button>
         </div>
       </form>

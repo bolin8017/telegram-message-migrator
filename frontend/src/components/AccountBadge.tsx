@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { AccountInfo } from '../types/api';
 
 interface AccountBadgeProps {
@@ -6,6 +7,7 @@ interface AccountBadgeProps {
 }
 
 export default function AccountBadge({ account, info }: AccountBadgeProps) {
+  const { t } = useTranslation();
   if (info?.is_authorized) {
     const displayName = info.name.length > 12 ? info.name.slice(0, 12) + '...' : info.name;
     return (
@@ -17,7 +19,7 @@ export default function AccountBadge({ account, info }: AccountBadgeProps) {
 
   return (
     <span className="badge badge-ghost gap-1 text-xs">
-      {account}: Not logged in
+      {account}: {t('common.notLoggedIn')}
     </span>
   );
 }

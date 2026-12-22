@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import type { TFunction } from 'i18next';
+import { useTranslation } from 'react-i18next';
 import { listChats } from '../../api/chats';
 import { useDebounce } from '../../hooks/useDebounce';
 import type { AccountKey, ChatInfo } from '../../types/api';
@@ -20,7 +22,7 @@ interface ChatListProps {
   selectedChatId: number | null;
 }
 
-function formatRelativeDate(isoDate: string | null): string {
+function formatRelativeDate(isoDate: string | null, t: TFunction, language: string): string {
   if (!isoDate) return '';
   const date = new Date(isoDate);
   const now = new Date();
@@ -28,14 +30,14 @@ function formatRelativeDate(isoDate: string | null): string {
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
   if (diffDays === 0) {
-    return date.toLocaleTimeString(undefined, {
+    return date.toLocaleTimeString(language, {
       hour: '2-digit',
       minute: '2-digit',
     });
   }
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays < 7) return `${diffDays}d ago`;
-  return date.toLocaleDateString(undefined, {
+  if (diffDays === 1) return t('chatList.yesterday');
+  if (diffDays < 7) return t('chatList.daysAgo', { count: diffDays });
+  return date.toLocaleDateString(language, {
     month: 'short',
     day: 'numeric',
   });
@@ -48,6 +50,7 @@ export default function ChatList({
   onSelectChat,
   selectedChatId,
 }: ChatListProps) {
+  const { t, i18n } = useTranslation();
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOption>('recent');
   const debouncedSearch = useDebounce(search, 300);
@@ -95,7 +98,7 @@ export default function ChatList({
         <input
           type="text"
           className="input input-sm w-full"
-          placeholder="Search chats..."
+          placeholder={t('chatList.search')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -104,9 +107,9 @@ export default function ChatList({
           value={sort}
           onChange={(e) => setSort(e.target.value as SortOption)}
         >
-          <option value="recent">Recent</option>
-          <option value="name">Name</option>
-          <option value="unread">Unread</option>
+          <option value="recent">{t('chatList.sortRecent')}</option>
+          <option value="name">{t('chatList.sortName')}</option>
+          <option value="unread">{t('chatList.sortUnread')}</option>
         </select>
       </div>
 
@@ -125,7 +128,7 @@ export default function ChatList({
         </div>
       ) : chats.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-base-content/50 p-4">
-          {debouncedSearch ? 'No chats match your search.' : 'No chats found.'}
+          {debouncedSearch ? t('chatList.noMatch') : t('chatList.none')}
         </div>
       ) : (
         <div
@@ -173,7 +176,7 @@ export default function ChatList({
                         )}
                       </div>
                       <div className="text-xs text-base-content/50">
-                        {formatRelativeDate(chat.last_message_date)}
+                        {formatRelativeDate(chat.last_message_date, t, i18n.language)}
                       </div>
                     </div>
                   </div>

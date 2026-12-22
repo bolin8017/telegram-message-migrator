@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A file or album that Telegram refuses ended the whole job with "Unexpected error". An album is then sent message by message, and only the refused file is left out, with the reason.
 - The history named a chat that a transfer had just created "no longer in the account".
 - A login that Telegram had accepted was reported as failed when the connection dropped right afterwards, and the account could then neither be used nor logged in again. The QR code page also gave up at the first request that did not get through.
 - After logging in with another Telegram account, the chats of the previous one were still listed for up to five minutes.

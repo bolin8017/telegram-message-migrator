@@ -235,8 +235,9 @@ async def _copy_album(
             paths = [await _download(msg, tmpdir, progress_cb, upload_limit) for msg in msgs]
             if not all(paths):
                 raise UnsupportedMediaError("A file of the album could not be downloaded")
-            # Pictures sent as files stay files.
-            as_files = all(_upload_options(msg).get("force_document") for msg in msgs)
+            # A picture that was sent as a file stays one, also next to other kinds
+            # of files: Telegram takes no album that mixes photos and files.
+            as_files = any(_upload_options(msg).get("force_document") for msg in msgs)
             sent = await dest_client.send_file(dest_entity, paths, force_document=as_files, **options)
     for content in contents:
         if len(content.text) > _CAPTION_LIMIT:

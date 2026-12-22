@@ -72,15 +72,22 @@ export function describeTransferDuration(
   // Copy speed depends on file sizes (the server's figure is for text only), and
   // the count itself may be a lower bound when the estimate stopped reading early.
   const isLowerBound = mode === 'copy' || (totalIsLowerBound && !limited);
-  const qualifier = i18n.t(isLowerBound ? 'duration.atLeast' : 'duration.about');
   const sentences = limited ? [i18n.t('duration.jobLimit', { limit })] : [];
-  const duration = formatDuration(transferSeconds(count, pace.daily_cap, perMessage));
+  const seconds = transferSeconds(count, pace.daily_cap, perMessage);
+  const isShort = Math.round(seconds / 60) < 1;
+  let duration;
+  if (!isShort) {
+    duration = i18n.t(isLowerBound ? 'duration.atLeast' : 'duration.about', { duration: formatDuration(seconds) });
+  } else {
+    // "At least under a minute" would be nonsense.
+    duration = isLowerBound ? i18n.t('duration.about', { duration: formatDuration(60) }) : formatDuration(seconds);
+  }
   if (count <= pace.daily_cap) {
-    sentences.push(i18n.t(limited ? 'duration.firstTake' : 'duration.takes', { limit, qualifier, duration }));
+    sentences.push(i18n.t(limited ? 'duration.firstTake' : 'duration.takes', { limit, duration }));
   } else {
     const cap = number(pace.daily_cap);
     sentences.push(
-      i18n.t(limited ? 'duration.dailyCapFirst' : 'duration.dailyCap', { cap, limit, qualifier, duration }),
+      i18n.t(limited ? 'duration.dailyCapFirst' : 'duration.dailyCap', { cap, limit, duration }),
       i18n.t('duration.byItself'),
     );
     if (pace.session_days != null) sentences.push(i18n.t('duration.visit', { count: pace.session_days }));

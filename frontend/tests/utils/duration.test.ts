@@ -38,6 +38,13 @@ describe('describeTransferDuration', () => {
     expect(describeTransferDuration(100, 'copy', PACE)).toMatch(/^Takes at least 8 min/);
   });
 
+  it.each([
+    [5, 'forward', 'Takes under a minute at the current rate limits.'],
+    [5, 'copy', 'Takes about 1 min at the current rate limits.'],
+  ] as const)('makes sense for %d messages in %s mode', (count, mode, text) => {
+    expect(describeTransferDuration(count, mode, PACE)).toBe(text);
+  });
+
   it('counts one wait, not two days, for a job just over the cap', () => {
     expect(describeTransferDuration(1501, 'forward', PACE)).toContain('so this takes about 1 day.');
   });

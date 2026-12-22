@@ -24,7 +24,7 @@ from .database import (
     update_transfer_status,
 )
 from .entities import ChatNotFoundError, has_shared_message_ids, resolve_chat
-from .error_strategies import Strategy, classify
+from .error_strategies import LOGIN_ERRORS, Strategy, classify
 from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_messages, is_file
 from .models import TransferJobCreate, TransferProgress, TransferStatus
@@ -45,6 +45,11 @@ _TRY_AGAIN = "try_again"  # the job switched mode, or must read the messages aga
 _SPLIT = "split"  # Telegram refused the album as a whole; send its messages one by one
 
 _GONE = "Message ID invalid or deleted"
+
+# Waiting for a lost connection: seconds between attempts, doubling up to the maximum.
+_RECONNECT_DELAY = 5
+_RECONNECT_DELAY_MAX = 300
+_CONNECT_TIMEOUT = 10
 
 # Copy mode reads message objects again in id ranges of this many planned
 # messages, so at most this many are in memory at a time.
@@ -197,6 +202,7 @@ class TransferEngine(EventBroadcaster):
         self._relay_source = None
         self._relay_dest = None
         self._pending_relay_ids: list[int] = []
+        self._clients: tuple = ()  # the source and the destination account's client
         self._source_entity_a = None  # the source chat as the source account sees it
         self._source_entity_b = None  # and as the destination account sees it, if it does
         self._route: _Route | None = None
@@ -460,6 +466,8 @@ class TransferEngine(EventBroadcaster):
             target_account = opposite_account(source_account)
             source_client = self._session_manager.get_client(source_account)
             dest_client = self._session_manager.get_client(target_account)
+            self._clients = (source_client, dest_client)
+            await self._restore_connection()
 
             # Resolve target entity (must be resolved by dest_client)
             if cfg.target_type.value == "saved_messages":
@@ -638,7 +646,35 @@ class TransferEngine(EventBroadcaster):
         logger.info("Using relay group %s", self._session_manager.relay_group_id)
         return True
 
-    async def _wait_out_flood(self, exc: tg_errors.FloodWaitError) -> None:
+    async def _restore_connection(self) -> bool:
+        """If the connection to Telegram is down, wait until it is back (or the job is cancelled).
+
+        Telethon reconnects by itself a few times and then gives up; every
+        request after that fails at once. A job that runs for days has to
+        outlast an outage longer than that.
+
+        Returns False if no connection was down: the error had another cause.
+        """
+        down = [client for client in self._clients if not client.is_connected()]
+        if not down:
+            return False
+        logger.warning("Connection to Telegram lost, waiting for it")
+        self.progress.is_reconnecting = True
+        await self._broadcast("progress", self.progress.model_dump())
+        delay = _RECONNECT_DELAY
+        for client in down:
+            while not self._cancelled and not client.is_connected():
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
+                except OSError as exc:  # includes ConnectionError and TimeoutError
+                    logger.info("Still no connection to Telegram (%s), next attempt in %d s", exc, delay)
+                    await self._sleep(delay)
+                    delay = min(delay * 2, _RECONNECT_DELAY_MAX)
+        self.progress.is_reconnecting = False
+        await self._broadcast("progress", self.progress.model_dump())
+        return True
+
+    async def _wait_out_flood(self, exc: tg_errors.FloodError) -> None:
         """Tell subscribers about a FloodWait and sleep through it (wakes on cancel)."""
         self.progress.is_rate_limited = True
         self.progress.rate_limit_wait_seconds = exc.seconds
@@ -673,7 +709,7 @@ class TransferEngine(EventBroadcaster):
         finished = False
         while not finished:
             try:
-                # After a FloodWait, continue below the last message that was read.
+                # After an interruption, continue below the last message that was read.
                 kwargs = {"offset_id": last_id} if last_id else read_kwargs
                 async for msg in source_client.iter_messages(self._source_entity_a, **kwargs):
                     last_id = msg.id
@@ -696,6 +732,9 @@ class TransferEngine(EventBroadcaster):
                 finished = True
             except tg_errors.FloodWaitError as exc:
                 await self._wait_out_flood(exc)
+            except OSError:
+                if not await self._restore_connection():
+                    raise
 
         plan.reverse()  # oldest first, so the destination ends up in chronological order
 
@@ -747,6 +786,9 @@ class TransferEngine(EventBroadcaster):
                     break
                 except tg_errors.FloodWaitError as exc:
                     await self._wait_out_flood(exc)
+                except OSError:
+                    if not await self._restore_connection():
+                        raise
             self._window_ids = set(wanted)
             self._window = {found_id: msg for found_id, msg in found.items() if found_id in self._window_ids}
         return self._window.get(msg_id)
@@ -878,16 +920,14 @@ class TransferEngine(EventBroadcaster):
                     reply_to = None  # the copy it replied to was deleted; send it without the reply
                     continue
 
+                if isinstance(exc, OSError):
+                    await self._restore_connection()
+
                 strategy, reason = classify(exc)
                 logger.warning("msgs %s attempt %d: %s → %s", ids, attempt + 1, reason, strategy)
 
                 if strategy == Strategy.fail:
-                    auth_errors = (
-                        tg_errors.AuthKeyUnregisteredError,
-                        tg_errors.UserDeactivatedBanError,
-                        tg_errors.UserDeactivatedError,
-                    )
-                    if isinstance(exc, auth_errors):
+                    if isinstance(exc, LOGIN_ERRORS):
                         await self._broadcast("auth_expired", {"reason": reason})
                     raise  # propagate to _run_inner()
 
@@ -898,11 +938,11 @@ class TransferEngine(EventBroadcaster):
                     return _SETTLED
 
                 if strategy == Strategy.pause:
-                    # FloodWait-specific handling
+                    await self._wait_out_flood(exc)
+                    if self._cancelled:
+                        return _CANCELLED
+                    # Slow mode and upload limits are not a sign of sending too fast.
                     if isinstance(exc, tg_errors.FloodWaitError):
-                        await self._wait_out_flood(exc)
-                        if self._cancelled:
-                            return _CANCELLED
                         self.rate_limiter.record_flood_wait()
 
                         if self.rate_limiter.should_auto_pause():

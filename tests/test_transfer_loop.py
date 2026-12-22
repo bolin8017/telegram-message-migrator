@@ -585,3 +585,98 @@ async def test_chats_unknown_after_a_restart_are_looked_up_in_the_chat_list():
     assert run.engine.progress.mode == "forward"
     accounts.dest.forward_messages.assert_awaited_once_with("dest-self", 1, "source-as-b")
     assert looked_up == [1000, 1000]
+
+
+# ── Lost connections ──────────────────────────────────────────────────
+
+
+def _outage(client, *, failed_attempts: int = 0):
+    """Take *client* offline; it comes back after this many failed attempts to connect."""
+    state = {"online": False, "left": failed_attempts}
+
+    async def connect():
+        if state["left"]:
+            state["left"] -= 1
+            raise ConnectionError("no route to host")
+        state["online"] = True
+
+    client.is_connected = MagicMock(side_effect=lambda: state["online"])
+    client.connect = AsyncMock(side_effect=connect)
+    return state
+
+
+@pytest.fixture
+def quick_reconnects(monkeypatch):
+    monkeypatch.setattr("app.transfer_engine._RECONNECT_DELAY", 0.001)
+
+
+async def test_a_job_waits_out_a_lost_connection_and_sends_everything(quick_reconnects):
+    """Telethon gives up after a few attempts; from then on every request fails at once."""
+    accounts = FakeAccounts([message(i, f"m{i}") for i in range(1, 6)])
+    outages = []
+
+    async def forward(entity, msg_id, source):
+        if msg_id == 2 and not outages:
+            outages.append(_outage(accounts.dest, failed_attempts=4))
+        if outages and not outages[0]["online"]:
+            raise ConnectionError("Cannot send requests while disconnected")
+        return MagicMock(id=msg_id)
+
+    accounts.dest.forward_messages.side_effect = forward
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.engine.status.value == "completed"
+    assert run.engine.progress.transferred_count == 5
+    assert run.engine.progress.failed_count == 0
+    assert accounts.dest.connect.await_count == 5
+    reported = [event["is_reconnecting"] for event in run.events_of("progress")]
+    assert True in reported and reported[-1] is False
+
+
+async def test_a_connection_lost_while_reading_the_chat_does_not_end_the_job(quick_reconnects):
+    accounts = FakeAccounts([message(i, f"m{i}") for i in range(1, 6)])
+    read = accounts.source.iter_messages
+    interrupted = []
+
+    async def drop_after_two(chat, **kwargs):
+        seen = 0
+        async for msg in read(chat, **kwargs):
+            if not interrupted and seen == 2:
+                interrupted.append(_outage(accounts.source, failed_attempts=1))
+                raise ConnectionError("Connection to Telegram failed 3 time(s)")
+            seen += 1
+            yield msg
+
+    accounts.source.iter_messages = drop_after_two
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.accounts.forwarded_ids == [1, 2, 3, 4, 5]
+
+
+async def test_cancel_while_the_connection_is_down_ends_the_job_at_once():
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+    accounts.dest.forward_messages.side_effect = ConnectionError("Cannot send requests while disconnected")
+    engine, events = await _start(accounts)
+    _outage(accounts.dest, failed_attempts=1000)
+    await _wait_until(lambda: engine.progress.is_reconnecting)
+
+    engine.cancel()
+
+    await _assert_ends_cancelled(engine, events)
+
+
+async def test_slow_mode_is_waited_out_without_slowing_the_job_down(monkeypatch):
+    monkeypatch.setenv("FLOOD_EXTRA_BUFFER", "0")
+    monkeypatch.setenv("FLOOD_AUTO_PAUSE_COUNT", "1")
+    accounts = FakeAccounts([message(1, "a")])
+    accounts.dest.forward_messages.side_effect = [
+        errors.SlowModeWaitError(request=None, capture=90),
+        MagicMock(id=1),
+    ]
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.engine.progress.transferred_count == 1
+    assert run.events_of("auto_paused") == []

@@ -68,6 +68,7 @@ export default function TransferProgress() {
   const rateLimitWaitSeconds = useTransferStore(
     (s) => s.rateLimitWaitSeconds,
   );
+  const isReconnecting = useTransferStore((s) => s.isReconnecting);
   const remainingCount = useTransferStore((s) => s.remainingCount);
   const remainingFrom = useTransferStore((s) => s.remainingFrom);
   const mode = useTransferStore((s) => s.mode);
@@ -438,6 +439,12 @@ export default function TransferProgress() {
                 seconds={rateLimitWaitSeconds}
                 onExpire={handleFloodWaitExpire}
               />
+            )}
+
+            {isReconnecting && (
+              <div className="alert alert-warning text-sm" role="status">
+                The server lost its connection to Telegram. The transfer continues by itself once it is back.
+              </div>
             )}
 
             {/* Waiting at the daily cap */}

@@ -138,6 +138,7 @@ class TransferProgress(BaseModel):
     last_error: str | None = None
     is_rate_limited: bool = False
     rate_limit_wait_seconds: int | None = None
+    is_reconnecting: bool = False  # the connection to Telegram is down; the job waits for it
     mode: str | None = None
     # Set when the job's message limit left newer messages untransferred.
     remaining_count: int = 0

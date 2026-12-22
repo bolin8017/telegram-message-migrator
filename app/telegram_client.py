@@ -88,6 +88,9 @@ class SessionManager:
             request_retries=s.request_retries,
             connection_retries=s.connection_retries,
             auto_reconnect=True,
+            # Otherwise a request that Telegram failed to serve a few times in a row
+            # raises a bare ValueError, which says nothing about what went wrong.
+            raise_last_call_error=True,
         )
 
     def get_client(self, account: AccountKey, session_string: str | None = None) -> TelegramClient:

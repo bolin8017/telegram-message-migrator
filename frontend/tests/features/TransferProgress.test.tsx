@@ -231,3 +231,15 @@ describe('TransferProgress when the job is paused from elsewhere', () => {
     expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
   });
 });
+
+describe('TransferProgress while the server has no connection to Telegram', () => {
+  it('says that the job waits, until messages flow again', () => {
+    const source = renderProgress();
+
+    emit(source, 'progress', { ...RUNNING, is_reconnecting: true });
+    expect(screen.getByText(/lost its connection to Telegram/)).toBeInTheDocument();
+
+    emit(source, 'progress', { ...RUNNING, is_reconnecting: false });
+    expect(screen.queryByText(/lost its connection to Telegram/)).not.toBeInTheDocument();
+  });
+});

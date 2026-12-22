@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A lost connection no longer costs messages or the job. Telethon gives up reconnecting after three attempts, after which every message failed; a job now waits for the connection, for as long as it takes, and says so on the progress page.
+- A few failed attempts by Telegram to serve a request (its own internal errors, or short rate limits in a row) ended the job with "Unexpected error". They are retried, and what cannot be sent is reported per message.
+- A destination nobody can write to ends the job at once with a clear reason; it used to skip every message, one by one. A kind of message the destination forbids (such as photos in a group without them) is skipped with a reason instead of ending the job, and slow mode is waited out.
 - A forwarded transfer skipped messages the destination account cannot see because it joined the group later. They now go through the relay group.
 - Forward mode could forward the wrong messages from a basic (small, old-style) group that both accounts are in. Message ids in basic groups count per account, and the source account's ids were used on the destination account's copy of the group. Such groups now go through the relay group, like private chats.
 - Transfers from Account B to Account A that need the relay group failed, because Account B used Account A's access to it. Each account now uses its own.

@@ -103,6 +103,7 @@ export interface TransferProgress {
   last_error: string | null;
   is_rate_limited: boolean;
   rate_limit_wait_seconds: number | null;
+  is_reconnecting?: boolean;
   /** Messages the job's limit left untransferred, and the date of the first of them. */
   remaining_count?: number;
   remaining_from?: string | null;

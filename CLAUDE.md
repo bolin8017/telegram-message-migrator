@@ -134,6 +134,7 @@ telegram-message-migrator/
 - Hosted job slots (`MAX_CONCURRENT_JOBS`): a job holds a slot while it works and gives it back for waits that can last hours (pause, auto-pause, daily cap), then queues again (`TransferEngine._take_slot` / `_give_slot`). A new long wait in the engine must do the same
 - Message ids are shared between accounts only in channels and supergroups; private chats and basic groups number messages per account (`app/entities.py`). Never use an id read by one account with the other account's client outside a channel, and look chats up with `resolve_chat` / `resolve_peer`: a hosted session knows no chat after a restart
 - Files in Copy mode are sent by reference (`TransferEngine._files_for_destination`). Only when that is refused are they downloaded, to temp files, not memory, and uploaded; an upload over 2 GB (Telegram's non-Premium limit, `TransferEngine._UPLOAD_LIMIT`) is skipped
+- Telethon gives up on a lost connection after `connection_retries` attempts and then fails every request at once. The engine waits for the connection itself (`TransferEngine._restore_connection`); a new read or send outside the existing loops must do the same
 - An album is one unit in the transfer loop (`_Plan.units`), sent in one request, but each of its messages takes its own rate-limiter token and counts towards the cap
 
 ## Rate Limiting Strategy

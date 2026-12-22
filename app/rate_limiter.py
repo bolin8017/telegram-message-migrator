@@ -1,6 +1,7 @@
 import asyncio
 import random
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from .config import get_settings
@@ -13,7 +14,9 @@ class _BucketConfig:
     burst: int
 
 
-_DAY = 86400  # seconds; the daily cap counts in windows of this length
+_DAY = 86400  # seconds; the daily cap holds for any stretch of this length
+# A job that reached the cap goes on once this many messages fit, not one by one.
+_RESUME_ROOM = 100
 
 
 @dataclass
@@ -24,8 +27,7 @@ class RateLimiter:
     _last_refill: dict[str, float] = field(default_factory=dict)
     _current_rates: dict[str, float] = field(default_factory=dict)
     _flood_timestamps: list[float] = field(default_factory=list)
-    _messages_today: int = 0
-    _day_start: float = field(default_factory=time.time)
+    _sent_at: deque[float] = field(default_factory=deque)  # the messages of the last 24 hours, oldest first
     _batch_counter: int = 0
     _bucket_configs: dict[str, "_BucketConfig"] | None = None
 
@@ -76,36 +78,40 @@ class RateLimiter:
         if jitter_delay > 0:
             await asyncio.sleep(jitter_delay)
 
+    def _sent_today(self) -> int:
+        """How many messages were sent in the last 24 hours."""
+        expired = time.time() - _DAY
+        while self._sent_at and self._sent_at[0] <= expired:
+            self._sent_at.popleft()
+        return len(self._sent_at)
+
     def check_daily_cap(self, needed: int = 1) -> bool:
         """Returns True if the daily cap has no room for *needed* more messages."""
-        now = time.time()
-        if now - self._day_start >= _DAY:
-            self._messages_today = 0
-            self._day_start = now
         cap = get_settings().daily_message_cap
-        return self._messages_today + min(needed, cap) > cap
+        return self._sent_today() + min(needed, cap) > cap
 
     def increment_daily(self) -> None:
-        self._messages_today += 1
+        self._sent_at.append(time.time())
 
-    def restore_daily(self, sent: int, since: float) -> None:
-        """Count messages that the job records show were sent in the last 24 hours.
+    def restore_daily(self, sent_at: list[float]) -> None:
+        """Count the messages that the job records show were sent in the last 24 hours.
 
         The count lives in memory, so a limiter created after a restart starts
-        at zero. *since* is when the first of those messages was sent: the
-        window is taken to have started then. A count already higher than the
-        records show is left alone.
+        at zero. A count already higher than the records show is left alone.
         """
-        if sent > self._messages_today:
-            self._messages_today = sent
-            self._day_start = since
+        if len(sent_at) > self._sent_today():
+            self._sent_at = deque(sorted(sent_at))
 
-    def seconds_until_daily_reset(self) -> float:
-        """How long until the 24-hour window that the daily cap counts in starts over."""
-        return max(0.0, _DAY - (time.time() - self._day_start))
+    def seconds_until_daily_room(self, needed: int = 1) -> float:
+        """How long until enough messages are older than 24 hours for a job at the cap to go on."""
+        cap = get_settings().daily_message_cap
+        must_expire = self._sent_today() + min(max(needed, _RESUME_ROOM), cap) - cap
+        if must_expire <= 0:
+            return 0.0
+        return max(0.0, self._sent_at[must_expire - 1] + _DAY - time.time())
 
     def daily_remaining(self) -> int:
-        return max(0, get_settings().daily_message_cap - self._messages_today)
+        return max(0, get_settings().daily_message_cap - self._sent_today())
 
     @property
     def batches_sent(self) -> int:

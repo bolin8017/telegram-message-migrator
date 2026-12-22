@@ -379,7 +379,7 @@ async def test_every_message_of_an_album_waits_its_turn_and_counts(monkeypatch):
     run = await run_transfer(_album())
 
     assert acquired == ["forward"] * 3
-    assert run.engine.rate_limiter._messages_today == 3
+    assert len(run.engine.rate_limiter._sent_at) == 3
     assert run.engine.rate_limiter._batch_counter == 3
 
 

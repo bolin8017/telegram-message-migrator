@@ -74,24 +74,48 @@ def _configure(monkeypatch, **env: str) -> None:
     monkeypatch.setattr("app.config._settings", None)
 
 
-def test_daily_window_reopens_exactly_when_the_countdown_reaches_zero(monkeypatch):
+def test_daily_cap_opens_exactly_when_the_countdown_reaches_zero(monkeypatch):
     from app.rate_limiter import RateLimiter
 
     now = [1_800_000_000.0]
     monkeypatch.setattr("time.time", lambda: now[0])
     _configure(monkeypatch, DAILY_MESSAGE_CAP="1")
     rl = RateLimiter()
-    rl._day_start = now[0]
     rl.increment_daily()
     now[0] += 3600
 
     assert rl.check_daily_cap() is True
-    assert rl.seconds_until_daily_reset() == 82800
+    assert rl.seconds_until_daily_room() == 82800
 
-    now[0] += rl.seconds_until_daily_reset()
+    now[0] += rl.seconds_until_daily_room()
 
     assert rl.check_daily_cap() is False
-    assert rl.seconds_until_daily_reset() == 86400
+
+
+def test_no_stretch_of_24_hours_exceeds_the_cap(monkeypatch):
+    """Two days of sending as fast as the cap allows, with the records read again now and then (as every chat does)."""
+    from app.rate_limiter import RateLimiter
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr("time.time", lambda: now[0])
+    rl = RateLimiter()
+    sent: list[float] = []
+    waits = 0
+    while now[0] < 1_800_000_000.0 + 3 * 86400:
+        if len(sent) % 700 == 0:
+            rl.restore_daily([moment for moment in sent if moment >= now[0] - 86400])
+        if rl.check_daily_cap():
+            waits += 1
+            now[0] += rl.seconds_until_daily_room()
+            continue
+        rl.increment_daily()
+        sent.append(now[0])
+        now[0] += 4.5
+
+    busiest = max(sum(1 for later in sent[i : i + 1501] if later < moment + 86400) for i, moment in enumerate(sent))
+    assert busiest == 1500
+    assert len(sent) >= 4400  # three days: the cap is used, not just kept
+    assert waits < 50  # a job at the cap goes on in stretches, not message by message
 
 
 async def _measured_pace(monkeypatch, op: str, messages: int = 3000) -> float:
@@ -151,24 +175,23 @@ def test_restoring_the_daily_count_never_lowers_it(monkeypatch):
     now = [1_800_000_000.0]
     monkeypatch.setattr("time.time", lambda: now[0])
     rl = RateLimiter()
-    rl._day_start = now[0] - 600
     for _ in range(5):
         rl.increment_daily()
 
-    rl.restore_daily(sent=3, since=now[0] - 7200)
+    rl.restore_daily([now[0] - 7200] * 3)
 
     assert rl.daily_remaining() == 1495
-    assert rl.seconds_until_daily_reset() == 86400 - 600
 
 
-def test_restoring_the_daily_count_anchors_the_window_at_the_oldest_send(monkeypatch):
+def test_a_new_limiter_counts_the_messages_on_record(monkeypatch):
     from app.rate_limiter import RateLimiter
 
     now = [1_800_000_000.0]
     monkeypatch.setattr("time.time", lambda: now[0])
     rl = RateLimiter()  # new after a restart
 
-    rl.restore_daily(sent=1200, since=now[0] - 7200)
+    rl.restore_daily([now[0] - 7200] * 1200)
 
     assert rl.daily_remaining() == 300
-    assert rl.seconds_until_daily_reset() == 86400 - 7200
+    now[0] += 86400 - 7200
+    assert rl.daily_remaining() == 1500

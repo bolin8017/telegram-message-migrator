@@ -630,7 +630,12 @@ def test_offering_credentials_the_site_does_not_have_is_a_configuration_error(mo
     from app.config import Settings, validate_settings_for_mode
 
     settings = Settings(
-        _env_file=None, single_user_mode=False, server_secret=TEST_SERVER_SECRET, offer_site_credentials=True
+        _env_file=None,
+        single_user_mode=False,
+        server_secret=TEST_SERVER_SECRET,
+        offer_site_credentials=True,
+        telegram_api_id=None,
+        telegram_api_hash=None,
     )
     with pytest.raises(SystemExit):
         validate_settings_for_mode(settings)

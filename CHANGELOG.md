@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A new transfer page. Any number of chats can be selected at once (all of them, or all groups, channels or private chats), and by default each arrives in a new chat of its own. The page adds up the messages of all selected chats and says how long the transfer takes; while it runs, it shows how every chat is doing and lets you skip one, leave out waiting ones or stop everything.
 - The interface is available in Traditional Chinese. The browser's language decides, and a selector in the navigation changes it.
 - The setup page explains what the API credentials are for and what to do when my.telegram.org only answers "ERROR".
 - Several chats can be transferred as one piece of work: they run one after another at one pace, a chat that fails does not stop the ones after it, and chats that are still waiting can be taken out. After a server restart, Continue picks up the whole list where it stopped. If an account stops working, the remaining chats are kept for later instead of failing one by one.

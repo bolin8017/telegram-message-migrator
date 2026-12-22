@@ -69,19 +69,22 @@ export interface MessageDatesResponse {
 
 export type TransferMode = 'forward' | 'copy';
 
-export type TargetType = 'saved_messages' | 'manual';
+/** new_chat: a private group or channel made for the source chat. */
+export type TargetType = 'saved_messages' | 'manual' | 'new_chat';
 
 export type TransferStatus =
+  | 'queued'
   | 'pending'
   | 'running'
   | 'paused'
   | 'completed'
   | 'failed'
-  | 'cancelled';
+  | 'cancelled'
+  | 'interrupted';
 
-export interface TransferJobCreate {
+/** What a transfer does, apart from which chat it reads. */
+export interface TransferSettings {
   source_account: AccountKey;
-  source_chat_id: number;
   mode: TransferMode;
   target_type: TargetType;
   target_chat_id?: number;
@@ -92,6 +95,39 @@ export interface TransferJobCreate {
   max_file_size_mb?: number;
   keyword_whitelist: string;
   keyword_blacklist: string;
+}
+
+export interface TransferJobCreate extends TransferSettings {
+  source_chat_id: number;
+}
+
+/** Several chats, one after another. */
+export interface TransferBatchCreate extends TransferSettings {
+  source_chat_ids: number[];
+}
+
+export interface QueuedChat {
+  job_id: string;
+  chat_id: number;
+  title: string;
+  status: TransferStatus;
+  total_messages: number;
+  transferred_count: number;
+  failed_count: number;
+  skipped_count: number;
+  already_transferred_count: number;
+  remaining_count: number;
+  error: string | null;
+}
+
+/** The current batch, or the last one. */
+export interface TransferQueue {
+  batch_id: string | null;
+  is_running: boolean;
+  current_job_id: string | null;
+  /** Why chats were left for later, if they were. */
+  stopped_reason: string | null;
+  chats: QueuedChat[];
 }
 
 export interface TransferProgress {
@@ -128,6 +164,8 @@ export interface InterruptedJob {
   transferred_count: number;
   total_messages: number;
   interrupted_at: string;
+  /** For a job of a batch: how many of its chats are not finished. */
+  chats_left?: number | null;
 }
 
 // ── Live Forwarding ───────────────────────────────────

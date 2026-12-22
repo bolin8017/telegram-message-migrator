@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { continueInterruptedJob, discardInterruptedJob } from '../../api/transfer';
+import { continueInterruptedJob, discardInterruptedJob, type Started } from '../../api/transfer';
 import type { InterruptedJob } from '../../types/api';
 
 interface Props {
   job: InterruptedJob;
-  /** The job runs again under a new id. */
-  onContinued: (jobId: string) => void;
+  /** The job, or its whole batch, runs again under a new id. */
+  onContinued: (started: Started) => void;
   onDiscarded: () => void;
 }
 
@@ -33,8 +33,11 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
     }
   }
 
-  const progress =
-    job.total_messages > 0
+  const isBatch = job.chats_left != null;
+  const title = isBatch ? t('interrupted.queueTitle', { count: job.chats_left! }) : t('interrupted.title');
+  const progress = isBatch
+    ? t('interrupted.queueText')
+    : job.total_messages > 0
       ? t('interrupted.progress', {
           done: job.transferred_count.toLocaleString(i18n.language),
           total: job.total_messages.toLocaleString(i18n.language),
@@ -44,7 +47,7 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
   return (
     <div className="alert alert-warning mb-4 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center" role="status">
       <div className="flex-1">
-        <p className="font-semibold">{t('interrupted.title')}</p>
+        <p className="font-semibold">{title}</p>
         <p className="text-sm">{progress}</p>
         {error && <p className="text-sm font-medium">{error}</p>}
       </div>
@@ -68,8 +71,7 @@ export default function InterruptedJobBanner({ job, onContinued, onDiscarded }: 
           disabled={busy}
           onClick={() =>
             run(async () => {
-              const { job_id } = await continueInterruptedJob(job.job_id);
-              onContinued(job_id);
+              onContinued(await continueInterruptedJob(job.job_id));
             })
           }
         >

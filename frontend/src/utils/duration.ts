@@ -1,4 +1,5 @@
 import i18n from 'i18next';
+import { joinSentences } from '../i18n/sentences';
 
 /** How fast a transfer runs, as reported by the server with the message estimate. */
 export interface TransferPace {
@@ -80,6 +81,5 @@ export function describeTransferDuration(
     );
     if (pace.session_days != null) sentences.push(i18n.t('duration.visit', { count: pace.session_days }));
   }
-  // Chinese sentences follow each other without a space.
-  return sentences.join(i18n.language === 'zh-TW' ? '' : ' ');
+  return joinSentences(...sentences);
 }

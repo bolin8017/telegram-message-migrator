@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import ChatList from './ChatList';
+import { useTranslation } from 'react-i18next';
+import ChatPicker from './ChatPicker';
 import type { AccountKey, ChatInfo } from '../../types/api';
 
 interface ChatSelectModalProps {
@@ -7,86 +8,73 @@ interface ChatSelectModalProps {
   onClose: () => void;
   onSelect: (chat: ChatInfo) => void;
   account: AccountKey;
-  selectedChatId: number | null;
+  selected: ChatInfo | null;
 }
 
-export default function ChatSelectModal({
-  open,
-  onClose,
-  onSelect,
-  account,
-  selectedChatId,
-}: ChatSelectModalProps) {
+/** Picks the existing chat a transfer goes to. */
+export default function ChatSelectModal({ open, onClose, onSelect, account, selected }: ChatSelectModalProps) {
+  const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [pendingChat, setPendingChat] = useState<ChatInfo | null>(null);
+  const [pending, setPending] = useState<ChatInfo | null>(null);
 
   useEffect(() => {
-    if (open) {
-      dialogRef.current?.showModal();
-    } else {
-      dialogRef.current?.close();
-    }
+    if (open) dialogRef.current?.showModal();
+    else dialogRef.current?.close();
   }, [open]);
 
   /** Every way out of the dialog forgets the unconfirmed pick, so it opens clean next time. */
   function close() {
-    setPendingChat(null);
+    setPending(null);
     onClose();
   }
 
-  function handleConfirm() {
-    if (pendingChat) {
-      onSelect(pendingChat);
-    }
-    close();
-  }
+  const shown = pending ?? selected;
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="modal modal-bottom sm:modal-middle"
-      onClose={close}
-    >
-      <div className="modal-box h-[70vh] sm:h-[70vh] max-w-2xl flex flex-col p-0">
-        {/* Header */}
+    <dialog ref={dialogRef} className="modal modal-bottom sm:modal-middle" onClose={close}>
+      <div className="modal-box h-[70vh] max-w-2xl flex flex-col p-0">
         <div className="flex items-center justify-between px-4 py-3 border-b border-base-300">
-          <h3 className="font-bold text-lg">Select Source Chat</h3>
-          <button type="button" className="btn btn-ghost btn-sm btn-circle" onClick={close}>
+          <h3 className="font-bold text-lg">{t('builder.chooseTarget')}</h3>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm btn-circle"
+            aria-label={t('common.close')}
+            onClick={close}
+          >
             ✕
           </button>
         </div>
 
-        {/* Chat list fills remaining space */}
-        <div className="flex-1 overflow-hidden">
-          <ChatList
-            account={account}
-            onSelectChat={setPendingChat}
-            selectedChatId={pendingChat?.id ?? selectedChatId}
-          />
+        <div className="flex-1 min-h-0">
+          {open && (
+            <ChatPicker
+              account={account}
+              selected={shown ? [shown] : []}
+              onChange={([chat]) => setPending(chat ?? null)}
+              postableOnly
+            />
+          )}
         </div>
 
-        {/* Footer with confirm */}
-        <div className="flex items-center justify-between px-4 py-3 border-t border-base-300">
-          <span className="text-sm text-base-content/60 truncate">
-            {pendingChat ? pendingChat.title : 'No chat selected'}
-          </span>
-          <div className="flex gap-2">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={close}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={handleConfirm}
-              disabled={!pendingChat}
-            >
-              Select
-            </button>
-          </div>
+        <div className="flex justify-end gap-2 px-4 py-3 border-t border-base-300">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={close}>
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={!pending}
+            onClick={() => {
+              if (pending) onSelect(pending);
+              close();
+            }}
+          >
+            {t('builder.select')}
+          </button>
         </div>
       </div>
       <form method="dialog" className="modal-backdrop">
-        <button type="submit">close</button>
+        <button type="submit">{t('common.close')}</button>
       </form>
     </dialog>
   );

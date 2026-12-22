@@ -48,7 +48,7 @@ describe('InterruptedJobBanner', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
 
     expect(transferApi.continueInterruptedJob).toHaveBeenCalledWith('old-job');
-    expect(onContinued).toHaveBeenCalledWith('new-job');
+    expect(onContinued).toHaveBeenCalledWith({ job_id: 'new-job' });
   });
 
   it('discards the job', async () => {
@@ -74,5 +74,16 @@ describe('InterruptedJobBanner', () => {
     expect(await screen.findByText(/started with different Telegram accounts/)).toBeInTheDocument();
     expect(onContinued).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled();
+  });
+
+  it('offers the rest of a batch as one', async () => {
+    vi.mocked(transferApi.continueInterruptedJob).mockResolvedValue({ batch_id: 'new-batch' });
+    const onContinued = vi.fn();
+    render(<InterruptedJobBanner job={{ ...JOB, chats_left: 4 }} onContinued={onContinued} onDiscarded={vi.fn()} />);
+
+    expect(screen.getByText(/4 chats are not finished/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(onContinued).toHaveBeenCalledWith({ batch_id: 'new-batch' });
   });
 });

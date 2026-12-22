@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The history named a chat that a transfer had just created "no longer in the account".
 - A login that Telegram had accepted was reported as failed when the connection dropped right afterwards, and the account could then neither be used nor logged in again. The QR code page also gave up at the first request that did not get through.
 - After logging in with another Telegram account, the chats of the previous one were still listed for up to five minutes.
 - The history showed 0 transferred messages for a transfer that a restart had cut short.

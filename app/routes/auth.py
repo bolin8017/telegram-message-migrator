@@ -134,6 +134,9 @@ async def get_auth_status(request: Request, response: Response):
     if sm is not None:
         for account in ("account_a", "account_b"):
             try:
+                if (login := sm.qr_login(account)) and login.state == "done":
+                    # Scanned, and the page was closed or reloaded before it asked.
+                    await _finalize_login(request, ctx, sm, account)
                 info = await sm.get_user_info(account)
                 if info:
                     result[account] = AccountInfo(**info)
@@ -171,27 +174,16 @@ def _flood_wait_response(exc: errors.FloodWaitError) -> JSONResponse:
     return JSONResponse({"detail": "Rate limited", "wait_seconds": exc.seconds}, status_code=429)
 
 
-@router.post("/send-code/{account}")
-@limiter.limit("3/10minutes")
-async def send_code(request: Request, account: AccountKey, body: SendCodeRequest):
-    """Send a verification code to the given phone number.
+async def _begin_login(request: Request, account: AccountKey, begin):
+    """Run *begin* (which asks Telegram for a login) and explain a refusal.
 
-    The phone_code_hash stays server-side, on the caller's SessionManager.
-    Calling this again for the same slot (resend, or a different number)
-    replaces the login in progress.
+    Returns its result, or the response to send instead.
     """
-    phone = body.phone.strip()
-    if not phone:
-        raise HTTPException(status_code=422, detail="Phone number is required")
-
     _ctx, sm = await _login_session_manager(request)
-
     try:
         if await sm.is_authorized(account):
             raise HTTPException(status_code=409, detail="This account is already logged in. Log out first.")
-        sent = await sm.get_client(account).send_code_request(phone)
-    except HTTPException:
-        raise
+        return await begin(sm)
     except errors.PhoneNumberInvalidError:
         raise HTTPException(status_code=422, detail="Invalid phone number")
     except (errors.ApiIdInvalidError, errors.ApiIdPublishedFloodError):
@@ -205,11 +197,29 @@ async def send_code(request: Request, account: AccountKey, body: SendCodeRequest
         logger.warning("Failed to connect to Telegram for %s: %s", account, e)
         raise HTTPException(status_code=502, detail="Cannot connect to Telegram. Please try again.")
     except errors.RPCError as e:
-        logger.warning("Failed to send code for %s: %s", account, e)
-        raise HTTPException(status_code=502, detail="Failed to send code. Please try again.")
+        logger.warning("Telegram refused to begin a login for %s: %s", account, e)
+        raise HTTPException(status_code=502, detail="Telegram did not start the login. Please try again.")
 
-    sm.start_login(account, phone, sent.phone_code_hash)
-    return {"status": "code_sent"}
+
+@router.post("/send-code/{account}")
+@limiter.limit("3/10minutes")
+async def send_code(request: Request, account: AccountKey, body: SendCodeRequest):
+    """Send a verification code to the given phone number.
+
+    The phone_code_hash stays server-side, on the caller's SessionManager.
+    Calling this again for the same slot (resend, or a different number)
+    replaces the login in progress.
+    """
+    phone = body.phone.strip()
+    if not phone:
+        raise HTTPException(status_code=422, detail="Phone number is required")
+
+    async def request_code(sm: SessionManager) -> dict:
+        sent = await sm.get_client(account).send_code_request(phone)
+        sm.start_login(account, phone, sent.phone_code_hash)
+        return {"status": "code_sent"}
+
+    return await _begin_login(request, account, request_code)
 
 
 async def _finalize_login(request: Request, ctx: UserContext, sm: SessionManager, account: AccountKey) -> dict:
@@ -289,6 +299,37 @@ async def submit_2fa(request: Request, account: AccountKey, body: Submit2FAReque
         raise HTTPException(status_code=502, detail="Telegram rejected the login. Please request a new code.")
 
     return await _finalize_login(request, ctx, sm, account)
+
+
+@router.post("/qr/{account}")
+@limiter.limit("10/10minutes")
+async def start_qr_login(request: Request, account: AccountKey):
+    """Offer a QR code that logs the account in when its Telegram app scans it."""
+
+    async def offer_code(sm: SessionManager) -> dict:
+        return {"status": "waiting", "url": (await sm.start_qr_login(account)).url}
+
+    return await _begin_login(request, account, offer_code)
+
+
+@router.post("/qr/{account}/check")
+@limiter.limit("120/minute")
+async def check_qr_login(request: Request, account: AccountKey):
+    """Where a QR login stands. Answers with the current code while it waits, and completes the login once scanned."""
+    ctx, sm = await _login_session_manager(request)
+    login = sm.qr_login(account)
+    if login is None:
+        raise HTTPException(status_code=400, detail="No login in progress. Please start again.")
+    if login.state == "done":
+        return await _finalize_login(request, ctx, sm, account)
+    if login.state == "password":
+        return {"status": "2fa_required"}
+    if login.state == "waiting":
+        return {"status": "waiting", "url": login.url}
+    sm.finish_login(account)
+    if login.state == "expired":
+        raise HTTPException(status_code=400, detail="The QR code was not scanned in time. Please try again.")
+    raise HTTPException(status_code=502, detail="The login with the QR code did not work. Please try again.")
 
 
 @router.post("/logout/{account}")

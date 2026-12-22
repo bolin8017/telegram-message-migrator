@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -38,6 +39,19 @@ class PendingLogin:
         return time.time() - self.created_at > LOGIN_TTL_SECONDS
 
 
+@dataclass
+class QrLogin:
+    """A login by scanning a QR code with a Telegram app that is already logged in."""
+
+    url: str  # what the QR code says; replaced when it expires, about every 30 seconds
+    state: Literal["waiting", "password", "done", "expired", "failed"] = "waiting"
+    task: asyncio.Task | None = None
+
+
+# Telegram may report a scan just after the code's last second.
+_QR_GRACE_SECONDS = 2
+
+
 class SessionManager:
     """Manages two independent Telethon client sessions."""
 
@@ -51,11 +65,13 @@ class SessionManager:
         self._relay_entity_b = None
         self._relay_lock = asyncio.Lock()
         self._pending_logins: dict[AccountKey, PendingLogin] = {}
+        self._qr_logins: dict[AccountKey, QrLogin] = {}
 
     # ── Login in progress ─────────────────────────────
 
     def start_login(self, account: AccountKey, phone: str, phone_code_hash: str) -> None:
         """Remember a requested code; replaces any login in progress for the slot."""
+        self._end_qr_login(account)
         self._pending_logins[account] = PendingLogin(phone=phone, phone_code_hash=phone_code_hash)
 
     def pending_login(self, account: AccountKey) -> PendingLogin | None:
@@ -64,6 +80,61 @@ class SessionManager:
 
     def finish_login(self, account: AccountKey) -> None:
         self._pending_logins.pop(account, None)
+        self._end_qr_login(account)
+
+    async def start_qr_login(self, account: AccountKey) -> QrLogin:
+        """Get a QR code to log in with, and wait for the scan in the background."""
+        other_id = await self.get_account_id(opposite_account(account))
+        # The account in the other slot cannot be logged in here as well.
+        qr = await self.get_client(account).qr_login(ignored_ids=[other_id] if other_id else None)
+        self.finish_login(account)
+        login = self._qr_logins[account] = QrLogin(url=qr.url)
+        login.task = asyncio.create_task(self._wait_for_scan(account, qr, login))
+        return login
+
+    def qr_login(self, account: AccountKey) -> QrLogin | None:
+        return self._qr_logins.get(account)
+
+    def _end_qr_login(self, account: AccountKey) -> None:
+        login = self._qr_logins.pop(account, None)
+        if login is not None and login.task is not None:
+            login.task.cancel()
+
+    async def _wait_for_scan(self, account: AccountKey, qr, login: QrLogin) -> None:
+        """Keep a valid code on offer until it is scanned or the login has taken too long."""
+        gives_up_at = time.monotonic() + LOGIN_TTL_SECONDS
+        try:
+            while True:
+                valid_for = (qr.expires - datetime.now(UTC)).total_seconds()
+                try:
+                    await qr.wait(timeout=max(valid_for, 0) + _QR_GRACE_SECONDS)
+                    login.state = "done"
+                    return
+                except TimeoutError:
+                    if time.monotonic() > gives_up_at:
+                        login.state = "expired"
+                        return
+                    await qr.recreate()
+                    login.url = qr.url
+        except errors.SessionPasswordNeededError:
+            # Scanned; the account also has a password. submit-2fa takes it from here.
+            self._pending_logins[account] = PendingLogin(phone="", phone_code_hash="")
+            login.state = "password"
+        except (errors.RPCError, OSError):
+            _log.warning("QR login failed for %s", account, exc_info=True)
+            login.state = "failed"
+        except (AttributeError, TypeError):
+            # The notice of a scan was lost: asked for a new code, Telegram answers that
+            # the login is complete, which Telethon does not expect there. End that login,
+            # so that no forgotten device stays in the account, and start over.
+            _log.warning("QR login of %s was completed unnoticed; logging out", account, exc_info=True)
+            login.state = "failed"
+            client = self._clients.pop(account, None)
+            if client is not None:
+                try:
+                    await client.log_out()
+                except (errors.RPCError, OSError):
+                    _log.warning("Could not log %s out", account, exc_info=True)
 
     def _create_client(self, account: AccountKey, session_string: str | None = None) -> TelegramClient:
         from .config import get_settings
@@ -127,7 +198,7 @@ class SessionManager:
         The next login for the slot starts from a fresh client rather than
         reusing one whose session Telethon has just deleted.
         """
-        self._pending_logins.pop(account, None)
+        self.finish_login(account)
         client = self._clients.pop(account, None)
         if client is not None:
             await client.log_out()
@@ -162,6 +233,8 @@ class SessionManager:
                     _log.warning("Failed to connect %s on startup: %s", account, e)
 
     async def disconnect_all(self) -> None:
+        for account in list(self._qr_logins):
+            self._end_qr_login(account)
         for client in self._clients.values():
             if client.is_connected():
                 await client.disconnect()

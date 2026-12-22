@@ -4,9 +4,10 @@ import { sendCode, submitCode, submit2FA } from '../../api/auth';
 import { ApiError } from '../../api/client';
 import { useAuthStore } from '../../stores/authStore';
 import FloodWaitTimer from '../../components/FloodWaitTimer';
-import type { AccountKey } from '../../types/api';
+import QrLogin from './QrLogin';
+import type { AccountInfo, AccountKey } from '../../types/api';
 
-type LoginPhase = 'phone' | 'code' | '2fa';
+type LoginPhase = 'phone' | 'qr' | 'code' | '2fa';
 
 interface LoginStepProps {
   account: AccountKey;
@@ -73,6 +74,17 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
     void requestCode(false);
   }
 
+  function chooseWay(way: 'phone' | 'qr') {
+    setError(null);
+    setNotice(null);
+    setPhase(way);
+  }
+
+  function finish(user: AccountInfo) {
+    setAccount(account, user);
+    onNext();
+  }
+
   function backToPhone() {
     setError(null);
     setNotice(null);
@@ -91,8 +103,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
       if (result.status === '2fa_required') {
         setPhase('2fa');
       } else if (result.status === 'success' && result.user) {
-        setAccount(account, result.user);
-        onNext();
+        finish(result.user);
       }
     } catch (err) {
       // 400: the login in progress expired or is gone; a new code is needed.
@@ -110,8 +121,7 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
     try {
       const result = await submit2FA(account, password);
       if (result.status === 'success' && result.user) {
-        setAccount(account, result.user);
-        onNext();
+        finish(result.user);
       }
     } catch (err) {
       if (reportError(err)?.status === 400) setPhase('phone');
@@ -140,10 +150,29 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
         <h2 className="text-2xl font-bold">{t('login.title', { account: t(ACCOUNT_LABELS[account]) })}</h2>
         <p className="mt-1 text-base-content/70">
           {phase === 'phone' && t('login.enterPhone')}
+          {phase === 'qr' && t('login.enterQr')}
           {phase === 'code' && t('login.enterCode')}
           {phase === '2fa' && t('login.enterPassword')}
         </p>
       </div>
+
+      {(phase === 'phone' || phase === 'qr') && (
+        <div role="tablist" className="tabs tabs-box w-fit">
+          {(['phone', 'qr'] as const).map((way) => (
+            <button
+              key={way}
+              type="button"
+              role="tab"
+              aria-selected={phase === way}
+              className={`tab ${phase === way ? 'tab-active' : ''}`}
+              disabled={loading}
+              onClick={() => chooseWay(way)}
+            >
+              {t(way === 'phone' ? 'login.byPhone' : 'login.byQr')}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error">
@@ -189,6 +218,16 @@ export default function LoginStep({ account, onNext, onChangeCredentials }: Logi
             </button>
           </div>
         </form>
+      )}
+
+      {phase === 'qr' && (
+        <QrLogin
+          account={account}
+          onStart={() => setError(null)}
+          onDone={finish}
+          onPassword={() => setPhase('2fa')}
+          onError={reportError}
+        />
       )}
 
       {phase === 'code' && (

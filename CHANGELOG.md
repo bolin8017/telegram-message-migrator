@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Without a date range, the number of messages and the time a transfer takes were never shown: the count always came out as 0.
 - The list of chats ended after the 50 most recent ones, and the list of destinations after 100. All chats are listed now, searching and sorting covers all of them, and channels the destination account cannot post in are not offered as a destination.
 - A lost connection no longer costs messages or the job. Telethon gives up reconnecting after three attempts, after which every message failed; a job now waits for the connection, for as long as it takes, and says so on the progress page.
 - A few failed attempts by Telegram to serve a request (its own internal errors, or short rate limits in a row) ended the job with "Unexpected error". They are retried, and what cannot be sent is reported per message.

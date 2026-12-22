@@ -12,6 +12,7 @@ import aiosqlite
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from telethon.helpers import TotalList
 
 from app.routes import chats
 
@@ -33,7 +34,7 @@ async def calendar_app(monkeypatch, tmp_path):
 
     def build(messages):
         accounts = FakeAccounts(messages)
-        total = MagicMock()
+        total = TotalList()  # what Telethon returns for limit=0: no messages, but their number
         total.total = len(messages)
         accounts.source.get_messages = AsyncMock(return_value=total)
         sm = MagicMock()

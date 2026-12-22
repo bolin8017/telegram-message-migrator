@@ -171,6 +171,7 @@ const zhTW: SameShape<typeof en> = {
     qrSteps: '在手機上打開 Telegram → 設定 → 裝置 → 連結桌面裝置，再用鏡頭對準 QR code。',
     qrLabel: '登入 Telegram 用的 QR code',
     qrAgain: '換新 QR code',
+    qrOffline: '暫時連不上伺服器，正在重試……',
     phone: '手機號碼',
     code: '驗證碼',
     password: '兩步驟驗證密碼',

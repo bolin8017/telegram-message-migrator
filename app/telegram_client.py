@@ -141,8 +141,8 @@ class SessionManager:
             self._pending_logins[account] = PendingLogin(phone="", phone_code_hash="")
             login.state = "password"
         except (errors.RPCError, OSError):
-            _log.warning("QR login failed for %s", account, exc_info=True)
-            login.state = "failed"
+            _log.warning("QR login of %s ended with an error", account, exc_info=True)
+            login.state = "done" if await self.login_went_through(account) else "failed"
         except (AttributeError, TypeError):
             # The notice of a scan was lost: asked for a new code, Telegram answers that
             # the login is complete, which Telethon does not expect there. End that login,
@@ -155,6 +155,23 @@ class SessionManager:
                     await client.log_out()
                 except (errors.RPCError, OSError):
                     _log.warning("Could not log %s out", account, exc_info=True)
+
+    async def login_went_through(self, account: AccountKey) -> bool:
+        """Whether an attempt to log in that raised an error succeeded all the same.
+
+        Telethon sends more requests once Telegram has accepted a login, and
+        an error in one of those looks like a failed login. Reporting it as
+        one would leave the user with an account that is logged in and cannot
+        be logged in.
+        """
+        client = self._clients.get(account)
+        try:
+            if client is None or not await client.is_user_authorized():
+                return False
+        except (errors.RPCError, OSError):
+            return False
+        await client.disconnect()  # the next use connects again, which repeats those requests
+        return True
 
     def _create_client(self, account: AccountKey, session_string: str | None = None) -> TelegramClient:
         from .config import get_settings

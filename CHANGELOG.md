@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A login that Telegram had accepted was reported as failed when the connection dropped right afterwards, and the account could then neither be used nor logged in again. The QR code page also gave up at the first request that did not get through.
+- After logging in with another Telegram account, the chats of the previous one were still listed for up to five minutes.
 - The history showed 0 transferred messages for a transfer that a restart had cut short.
 - After a long connection outage, files copied from a chat with protected content could fail because the messages read before it were out of date. They are read again.
 - A connection lost while a job was creating its destination chat ended the job, or left it with two chats. The job waits for the connection and looks for the chat first.

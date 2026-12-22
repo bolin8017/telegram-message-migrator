@@ -248,6 +248,16 @@ async def _finalize_login(request: Request, ctx: UserContext, sm: SessionManager
     return {"status": "success", "user": AccountInfo(**info).model_dump() if info else None}
 
 
+async def _refuse_unless_logged_in(sm: SessionManager, account: AccountKey, exc: Exception) -> None:
+    """Explain why signing in failed. Returns if Telegram had accepted the login before the error."""
+    logger.warning("Sign-in of %s ended with an error: %s", account, exc)
+    if await sm.login_went_through(account):
+        return
+    if isinstance(exc, OSError):
+        raise HTTPException(status_code=502, detail="Cannot connect to Telegram. Please try again.")
+    raise HTTPException(status_code=502, detail="Telegram rejected the login. Please request a new code.")
+
+
 @router.post("/submit-code/{account}")
 @limiter.limit("5/5minutes")
 async def submit_code(request: Request, account: AccountKey, body: SubmitCodeRequest):
@@ -270,9 +280,8 @@ async def submit_code(request: Request, account: AccountKey, body: SubmitCodeReq
         raise HTTPException(status_code=422, detail="Code expired. Please request a new one.")
     except errors.FloodWaitError as e:
         return _flood_wait_response(e)
-    except errors.RPCError as e:
-        logger.warning("Sign-in failed for %s: %s", account, e)
-        raise HTTPException(status_code=502, detail="Telegram rejected the login. Please request a new code.")
+    except (errors.RPCError, OSError) as e:
+        await _refuse_unless_logged_in(sm, account, e)
 
     return await _finalize_login(request, ctx, sm, account)
 
@@ -294,9 +303,8 @@ async def submit_2fa(request: Request, account: AccountKey, body: Submit2FAReque
         raise HTTPException(status_code=422, detail="Incorrect 2FA password")
     except errors.FloodWaitError as e:
         return _flood_wait_response(e)
-    except errors.RPCError as e:
-        logger.warning("2FA sign-in failed for %s: %s", account, e)
-        raise HTTPException(status_code=502, detail="Telegram rejected the login. Please request a new code.")
+    except (errors.RPCError, OSError) as e:
+        await _refuse_unless_logged_in(sm, account, e)
 
     return await _finalize_login(request, ctx, sm, account)
 
@@ -329,7 +337,8 @@ async def check_qr_login(request: Request, account: AccountKey):
     sm.finish_login(account)
     if login.state == "expired":
         raise HTTPException(status_code=400, detail="The QR code was not scanned in time. Please try again.")
-    raise HTTPException(status_code=502, detail="The login with the QR code did not work. Please try again.")
+    # Not a 502: the page takes those for a passing problem of the connection and asks again.
+    raise HTTPException(status_code=400, detail="The login with the QR code did not work. Please try again.")
 
 
 @router.post("/logout/{account}")

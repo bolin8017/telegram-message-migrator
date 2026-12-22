@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { renderWithQueries } from '../queries';
 import LoginStep from '../../src/features/onboarding/LoginStep';
 import { ApiError } from '../../src/api/client';
 import * as authApi from '../../src/api/auth';
@@ -29,7 +30,7 @@ describe('LoginStep', () => {
       new ApiError(422, 'Telegram rejected the API credentials. Check your api_id and api_hash.'),
     );
     const user = userEvent.setup();
-    render(<LoginStep account="account_a" onNext={vi.fn()} />);
+    renderWithQueries(<LoginStep account="account_a" onNext={vi.fn()} />);
 
     await user.type(screen.getByLabelText('Phone Number'), '+15550001');
     await user.click(screen.getByRole('button', { name: 'Send Code' }));
@@ -40,7 +41,7 @@ describe('LoginStep', () => {
   it('explains a rate limit that comes without a wait time', async () => {
     sendCode.mockRejectedValue(new ApiError(429, 'Unknown error'));
     const user = userEvent.setup();
-    render(<LoginStep account="account_a" onNext={vi.fn()} />);
+    renderWithQueries(<LoginStep account="account_a" onNext={vi.fn()} />);
 
     await user.type(screen.getByLabelText('Phone Number'), '+15550001');
     await user.click(screen.getByRole('button', { name: 'Send Code' }));
@@ -49,7 +50,7 @@ describe('LoginStep', () => {
   });
 
   it('can send the code again to the same number', async () => {
-    render(<LoginStep account="account_a" onNext={vi.fn()} />);
+    renderWithQueries(<LoginStep account="account_a" onNext={vi.fn()} />);
     const user = await requestCode('+15550001');
 
     await user.click(screen.getByRole('button', { name: 'Resend code' }));
@@ -60,7 +61,7 @@ describe('LoginStep', () => {
   });
 
   it('can go back to enter a different number', async () => {
-    render(<LoginStep account="account_a" onNext={vi.fn()} />);
+    renderWithQueries(<LoginStep account="account_a" onNext={vi.fn()} />);
     const user = await requestCode('+15550001');
 
     await user.click(screen.getByRole('button', { name: 'Use a different number' }));
@@ -71,7 +72,7 @@ describe('LoginStep', () => {
 
   it('returns to the phone step when the login in progress is gone', async () => {
     submitCode.mockRejectedValue(new ApiError(400, 'Login expired. Please request a new code.'));
-    render(<LoginStep account="account_a" onNext={vi.fn()} />);
+    renderWithQueries(<LoginStep account="account_a" onNext={vi.fn()} />);
     const user = await requestCode();
 
     await user.type(screen.getByLabelText('Verification Code'), '12345');
@@ -84,7 +85,7 @@ describe('LoginStep', () => {
   it('offers a way back to the API credentials when the wizard provides one', async () => {
     const onChangeCredentials = vi.fn();
     const user = userEvent.setup();
-    render(<LoginStep account="account_a" onNext={vi.fn()} onChangeCredentials={onChangeCredentials} />);
+    renderWithQueries(<LoginStep account="account_a" onNext={vi.fn()} onChangeCredentials={onChangeCredentials} />);
 
     await user.click(screen.getByRole('button', { name: 'Change API credentials' }));
 

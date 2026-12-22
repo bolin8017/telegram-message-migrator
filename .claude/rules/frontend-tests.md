@@ -1,6 +1,6 @@
 ---
 paths:
-  - "frontend/tests/**/*.ts"
+  - "frontend/tests/**/*.{ts,tsx}"
 ---
 
 # Frontend Test Conventions

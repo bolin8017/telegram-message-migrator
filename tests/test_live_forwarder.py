@@ -100,6 +100,7 @@ def _account(*, attempts_that_fail: int = 0) -> MagicMock:
         client.online = True
 
     client.connect = AsyncMock(side_effect=connect)
+    client.disconnect = AsyncMock()
     client.catch_up = AsyncMock()
     client.get_me = AsyncMock(return_value="me")
     return client
@@ -134,6 +135,44 @@ async def test_a_lost_connection_is_restored_and_missed_messages_are_fetched(run
     assert source.online and dest.online
     assert source.connect.await_count == 3
     source.catch_up.assert_awaited_once()
+
+
+async def test_an_error_from_telegram_while_reconnecting_is_not_the_end(running):
+    _forwarder, source, _dest = running
+    answers = [errors.InterdcCallErrorError(request=None, capture=2), errors.FloodWaitError(request=None, capture=3)]
+
+    async def connect():
+        if answers:
+            raise answers.pop()
+        source.online = True
+
+    source.connect.side_effect = connect
+    source.online = False
+
+    await _wait_until(lambda: source.catch_up.await_count)
+    source.online = False  # and the next outage is noticed, too
+    await _wait_until(lambda: source.catch_up.await_count == 2)
+
+
+async def test_missed_messages_are_fetched_even_if_asking_for_them_fails_first(running):
+    _forwarder, source, _dest = running
+    source.catch_up.side_effect = [ConnectionError("lost again"), None]
+    source.online = False
+
+    await _wait_until(lambda: source.catch_up.await_count == 2)
+
+
+async def test_an_account_that_was_logged_out_ends_forwarding_with_a_reason(running):
+    forwarder, source, _dest = running
+    events = []
+    forwarder._broadcast_sync = lambda kind, data: events.append((kind, dict(data)))
+    source.connect.side_effect = errors.AuthKeyUnregisteredError(request=None)
+    source.online = False
+
+    await _wait_until(lambda: not forwarder.active)
+
+    assert events[0] == ("live_error", {"error": "Auth key expired — re-login required", "fatal": True})
+    assert events[1][0] == "live_stopped"
 
 
 async def test_nothing_is_connected_while_the_connection_holds(running):

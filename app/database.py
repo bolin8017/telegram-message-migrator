@@ -358,6 +358,12 @@ async def set_transfer_destination(db: aiosqlite.Connection, transfer_id: str, d
     await db.commit()
 
 
+async def is_transfer_destination(db: aiosqlite.Connection, chat_id: int) -> bool:
+    """Whether any recorded transfer writes to this chat."""
+    cursor = await db.execute("SELECT 1 FROM transfers WHERE dest_chat_id = ? LIMIT 1", (chat_id,))
+    return await cursor.fetchone() is not None
+
+
 async def get_created_chat(
     db: aiosqlite.Connection,
     source_account_id: int,

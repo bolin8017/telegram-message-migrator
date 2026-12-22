@@ -7,8 +7,9 @@
 """
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -57,10 +58,11 @@ class Destination:
             id=700 + len(self.created),
             title=request.title,
             photo=None,
-            date=None,
+            date=datetime.now(UTC),
             broadcast=request.broadcast,
             megagroup=request.megagroup,
             access_hash=1,
+            creator=True,
         )
         self.created.append(chat)
         return SimpleNamespace(chats=[chat])
@@ -169,6 +171,63 @@ async def test_creating_chats_too_fast_is_waited_out():
 
     assert run.events_of("rate_limited") == [{"wait_seconds": 40000}]
     assert run.engine.progress.transferred_count == 2
+
+
+def _connection_drops(accounts: FakeAccounts, destination: Destination, *, after_creating: bool) -> None:
+    """The first request to create a chat loses its connection, before or after Telegram has served it."""
+    create = accounts.dest.side_effect
+    online = [True]
+    drops = [True]
+
+    async def request(req):
+        if drops:
+            drops.clear()
+            online[0] = False
+            if after_creating:
+                await create(req)
+            raise ConnectionError("Connection closed")
+        return await create(req)
+
+    async def connect():
+        online[0] = True
+
+    async def iter_dialogs(**kwargs):
+        for chat in reversed(destination.created):
+            yield SimpleNamespace(id=utils.get_peer_id(chat), entity=chat)
+
+    accounts.dest.side_effect = request
+    accounts.dest.is_connected = MagicMock(side_effect=lambda: online[0])
+    accounts.dest.connect = AsyncMock(side_effect=connect)
+    accounts.dest.disconnect = AsyncMock()
+    accounts.dest.iter_dialogs = iter_dialogs
+
+
+@pytest.mark.parametrize("after_creating", [False, True], ids=["before it was created", "before the answer came"])
+async def test_a_connection_lost_while_creating_the_chat_leaves_one_chat(after_creating):
+    accounts, destination = _accounts()
+    _connection_drops(accounts, destination, after_creating=after_creating)
+
+    run = await _run(accounts)
+
+    assert run.engine.status.value == "completed"
+    assert len(destination.created) == 1
+    assert _destinations(accounts) == [destination.created[0]] * 2
+
+
+async def test_a_chat_of_the_same_name_made_for_another_source_is_not_mistaken_for_the_lost_one():
+    accounts, destination = _accounts()
+    await _run(accounts)  # creates "src"
+    other, _ = _accounts()
+    other.source_entity = _channel(title="src", megagroup=True)
+    other.dest.side_effect = accounts.dest.side_effect
+    other.dest.get_entity = accounts.dest.get_entity
+    destination.requests.clear()
+    _connection_drops(other, destination, after_creating=False)
+
+    await _run(other, source_chat_id=SOURCE_CHAT_ID + 1)
+
+    assert len(destination.created) == 2
+    assert _destinations(other) == [destination.created[1]] * 2
 
 
 async def test_an_account_at_its_chat_limit_gets_told_so():

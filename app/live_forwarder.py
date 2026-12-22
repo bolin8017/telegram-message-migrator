@@ -12,15 +12,15 @@ from .error_strategies import Strategy, classify
 from .event_broadcaster import EventBroadcaster
 from .message_copy import copy_message
 from .rate_limiter import RateLimiter
+from .telegram_client import connect
 
 logger = logging.getLogger(__name__)
 
 # A message that hits this many FloodWaits in a row is reported as failed.
 _MAX_FLOOD_WAITS = 3
 
-# Seconds between looks at the connections, and for one attempt to connect.
+# Seconds between looks at the connections.
 _CONNECTION_CHECK_INTERVAL = 30
-_CONNECT_TIMEOUT = 10
 
 
 class LiveForwarder(EventBroadcaster):
@@ -144,21 +144,28 @@ class LiveForwarder(EventBroadcaster):
         Telethon reconnects by itself a few times and then gives up. No new
         message would arrive after that, and nothing would say so.
         """
+        behind = False  # messages arrived while the source account was offline
         while True:
             await self._sleep(_CONNECTION_CHECK_INTERVAL)
             if not self.active:
                 return
-            for client in (dest_client, source_client):
-                if client.is_connected():
-                    continue
-                try:
-                    await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-                except OSError as exc:  # includes ConnectionError and TimeoutError
-                    logger.info("Live forwarder: still no connection to Telegram (%s)", exc)
-                    continue
-                logger.info("Live forwarder: connection to Telegram restored")
-                if client is source_client:
-                    await client.catch_up()  # asks for the messages missed meanwhile
+            try:
+                for client in (dest_client, source_client):
+                    if client.is_connected():
+                        continue
+                    behind = behind or client is source_client
+                    await connect(client)
+                    logger.info("Live forwarder: connection to Telegram restored")
+                if behind:
+                    await source_client.catch_up()  # asks for the messages missed meanwhile
+                    behind = False
+            except (OSError, tg_errors.RPCError) as exc:
+                strategy, reason = classify(exc)
+                logger.warning("Live forwarder: still no connection to Telegram (%s)", exc)
+                if strategy == Strategy.fail:  # logged out, for example: trying again does not help
+                    self._broadcast_sync("live_error", {"error": reason, "fatal": True})
+                    await self.stop()
+                    return
 
     async def _handle_message(self, event, dest_client) -> None:
         msg = event.message

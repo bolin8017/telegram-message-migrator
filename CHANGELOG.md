@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- After a long connection outage, files copied from a chat with protected content could fail because the messages read before it were out of date. They are read again.
+- A connection lost while a job was creating its destination chat ended the job, or left it with two chats. The job waits for the connection and looks for the chat first.
+- An error from Telegram while reconnecting ended a job, and ended live forwarding without saying so. Both try again, and give the reason if the account was logged out.
 - A relay group that the other account could not join (for example because it is in as many groups as Telegram allows) was left behind and another one was created, in copy mode for every file. The same group is now used until the account can join it, and a job that cannot have one asks once.
 - Transferring a chat again failed when the account had been removed from the chat created for it, or that chat had been deleted. A new one is created, as intended.
 - More messages than the daily cap could be sent within 24 hours when a job or chat started while yesterday's messages were just leaving the count. The cap now holds for any 24 hours.

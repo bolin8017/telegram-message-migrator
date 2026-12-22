@@ -224,8 +224,6 @@ async def test_a_chat_that_forbids_forwarding_falls_back_to_copy_for_the_rest_of
 
 
 async def test_file_size_limit_skips_larger_files_in_copy_mode():
-    from unittest.mock import AsyncMock
-
     def document(size: int):
         return types.MessageMediaDocument(
             document=types.Document(
@@ -242,13 +240,11 @@ async def test_file_size_limit_skips_larger_files_in_copy_mode():
 
     small = message(1, media=document(1 * 1024 * 1024))
     big = message(2, media=document(9 * 1024 * 1024))
-    for msg in (small, big):
-        msg.download_media = AsyncMock(return_value=f"/tmp/file{msg.id}.zip")
     accounts = FakeAccounts([small, big, message(3, "text")])
 
     run = await run_transfer(accounts.messages, accounts=accounts, mode="copy", max_file_size_mb=5)
 
-    assert [call.args[1] for call in accounts.dest.send_file.call_args_list] == ["/tmp/file1.zip"]
+    assert [call.args[1] for call in accounts.dest.send_file.call_args_list] == [small.media]
     assert run.accounts.sent_texts == ["text"]
     assert run.engine.progress.skipped_count == 1
 

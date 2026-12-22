@@ -146,12 +146,30 @@ async def test_a_message_telegram_refuses_is_skipped_and_the_job_continues():
             raise errors.MessageIdInvalidError(request=None)
 
     accounts.dest.forward_messages.side_effect = refuse_second
+    accounts.source.forward_messages.side_effect = errors.MessageIdInvalidError(request=None)  # deleted for everyone
 
     run = await run_transfer(accounts.messages, accounts=accounts)
 
     assert run.engine.status.value == "completed"
+    assert run.engine.progress.mode == "forward"
     assert run.engine.progress.transferred_count == 2
     assert run.events_of("message_skipped") == [{"message_id": 2, "reason": "Message ID invalid or deleted"}]
+
+
+async def test_history_hidden_from_the_destination_account_is_forwarded_through_the_relay_group():
+    """A member who joined later may not see older messages of a supergroup."""
+    accounts = FakeAccounts([message(1, "a"), message(2, "b")])
+
+    async def only_from_the_relay(dest, msg_id, source):
+        if source != "relay-as-b":
+            raise errors.MessageIdInvalidError(request=None)
+
+    accounts.dest.forward_messages.side_effect = only_from_the_relay
+
+    run = await run_transfer(accounts.messages, accounts=accounts)
+
+    assert run.engine.progress.mode == "relay_forward"
+    assert run.engine.progress.transferred_count == 2
 
 
 async def test_a_second_job_to_the_same_target_skips_what_was_already_transferred():
@@ -304,7 +322,7 @@ async def test_cancel_during_an_upload_aborts_the_upload():
     )
     msg = message(1, media=photo)
     msg.download_media = AsyncMock(return_value="/tmp/photo.jpg")
-    accounts = FakeAccounts([msg, message(2, "after")])
+    accounts = FakeAccounts([msg, message(2, "after")], dest_sees_source=False, protected=True)
     uploading = asyncio.Event()
     chunks: list[int] = []
 

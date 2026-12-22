@@ -6,8 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Albums stay albums. Photos, videos and files that were sent as one album arrive as one album, in every mode; they used to arrive as separate messages. Each message of an album still waits its turn at the rate limiter and counts towards the daily cap.
+- Copy mode keeps replies: a copied message that answered another one answers its copy, also when the first message was copied by an earlier transfer. (Telegram does not keep replies on forwarded messages.)
+
+### Changed
+
+- Copy mode no longer downloads and re-uploads files that Telegram already has. The destination account sends them again by reference, taken from the source chat if it can see it, else from the relay group. Voice messages, round videos and stickers stay what they are, and the 2 GB upload limit no longer applies to them. Files are still downloaded and uploaded when the source chat protects its content; they, too, now keep their kind. The pace per message is unchanged.
+
 ### Fixed
 
+- A forwarded transfer skipped messages the destination account cannot see because it joined the group later. They now go through the relay group.
 - Forward mode could forward the wrong messages from a basic (small, old-style) group that both accounts are in. Message ids in basic groups count per account, and the source account's ids were used on the destination account's copy of the group. Such groups now go through the relay group, like private chats.
 - Transfers from Account B to Account A that need the relay group failed, because Account B used Account A's access to it. Each account now uses its own.
 - After a server restart, a hosted session no longer knew any chat by id: "Continue" on an interrupted transfer could fail or fall back to copying, and another relay group was created. Chats are now looked up in the account's chat list when needed.

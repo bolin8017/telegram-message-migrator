@@ -346,6 +346,31 @@ async def get_done_msg_ids_for_route(
     return {row[0] for row in rows}
 
 
+async def get_dest_msg_id_for_route(
+    db: aiosqlite.Connection,
+    source_account_id: int,
+    source_chat_id: int,
+    dest_account_id: int,
+    target_type: str,
+    dest_chat_id: int | None,
+    owner_user_id: int | None = None,
+    *,
+    source_msg_id: int,
+) -> int | None:
+    """The id a message got at the destination of this route, if it was transferred and the id is known."""
+    cursor = await db.execute(
+        """SELECT m.dest_msg_id FROM transfers t
+           JOIN messages m ON m.transfer_id = t.id AND m.source_msg_id = ?
+           WHERE t.source_account_id = ? AND t.source_chat_id = ? AND t.dest_account_id = ?
+             AND t.target_type = ? AND t.dest_chat_id IS ? AND t.owner_user_id IS ?
+             AND m.status = 'done' AND m.dest_msg_id IS NOT NULL
+           ORDER BY m.id DESC LIMIT 1""",
+        (source_msg_id, source_account_id, source_chat_id, dest_account_id, target_type, dest_chat_id, owner_user_id),
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
+
+
 async def get_recent_sends(
     db: aiosqlite.Connection, owner_user_id: int | None, since: datetime
 ) -> tuple[int, datetime | None]:

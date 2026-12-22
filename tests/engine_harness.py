@@ -8,9 +8,10 @@ Only the network-facing calls of the two account clients are replaced.
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from telethon import TelegramClient
+from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 from telethon.tl import types
 from telethon.tl.custom.message import Message
@@ -40,6 +41,8 @@ def message(
     media=None,
     date: datetime | None = None,
     action=None,
+    album: int | None = None,
+    reply_to: int | None = None,
 ) -> Message:
     """A real Telethon message. By default message *n* is sent *n* minutes after BASE_DATE."""
     msg = Message(
@@ -50,6 +53,8 @@ def message(
         entities=entities,
         media=media,
         action=action,  # set for service messages ("X joined the group")
+        grouped_id=album,
+        reply_to=types.MessageReplyHeader(reply_to_msg_id=reply_to) if reply_to else None,
     )
     msg._client = _client()
     return msg
@@ -61,6 +66,7 @@ class FakeAccounts:
 
     messages: list[Message]
     dest_sees_source: bool = True  # False: the destination account is not in the source chat
+    protected: bool = False  # True: the source chat forbids forwarding and saving its content
     source_entity: object = field(
         default_factory=lambda: types.Channel(id=SOURCE_CHAT_ID, title="src", photo=None, date=None)
     )
@@ -72,22 +78,53 @@ class FakeAccounts:
     def __post_init__(self) -> None:
         self.reads: list[dict] = []  # keyword arguments of every history read
         self.source.iter_messages = self._iter_messages
-        self.source.forward_messages = AsyncMock(side_effect=lambda relay, msg_id, src: MagicMock(id=msg_id + 9000))
+        self.relay_messages: list[Message] = []  # what the relay group holds, as the destination account sees it
+        self.source.forward_messages = AsyncMock(side_effect=self._forward_to_relay)
         self.source.get_entity = AsyncMock(side_effect=lambda chat_id: self.source_entity)
         self.source.get_input_entity = AsyncMock(side_effect=lambda chat_id: chat_id)
         self.source.iter_dialogs = self._no_dialogs
         self.dest.iter_dialogs = self._no_dialogs
         self.dest.get_entity = AsyncMock(side_effect=self._dest_get_entity)
         self.dest.get_me = AsyncMock(return_value="dest-self")
-        self.dest.forward_messages = AsyncMock()
-        self.dest.send_message = AsyncMock()
-        self.dest.send_file = AsyncMock()
+        self.dest.forward_messages = AsyncMock(side_effect=lambda entity, ids, source: self._arrive(ids))
+        self.dest.send_message = AsyncMock(side_effect=lambda entity, text, **kwargs: self._arrive(0))
+        self.dest.send_file = AsyncMock(side_effect=self._send_file)
+        self.dest.iter_messages = self._dest_iter_messages
+        self._last_new_id = 5000
         # `await dest_client(SomeRequest())` — raw requests are not supported by the fake.
         self.dest.side_effect = NotImplementedError("raw Telegram request")
         self.session_manager.get_client = lambda account: self.source if account == "account_a" else self.dest
         self.session_manager.get_account_id = AsyncMock(side_effect=lambda account: self.account_ids[account])
         self.session_manager.cleanup_relay_messages = AsyncMock()
         self.session_manager.ensure_relay_group = AsyncMock(return_value=("relay-as-a", "relay-as-b"))
+
+    def _arrive(self, sent):
+        """The message(s) Telegram creates at the destination: one, or a list for a list."""
+        if isinstance(sent, list):
+            return [self._arrive(0) for _ in sent]
+        self._last_new_id += 1
+        return SimpleNamespace(id=self._last_new_id)
+
+    def _send_file(self, entity, file, **kwargs):
+        by_reference = not isinstance(file[0] if isinstance(file, list) else file, str)
+        if self.protected and by_reference:
+            raise errors.ChatForwardsRestrictedError(request=None)
+        return self._arrive(file)
+
+    def _forward_to_relay(self, relay, ids, source):
+        if self.protected:
+            raise errors.ChatForwardsRestrictedError(request=None)
+        originals = {msg.id: msg for msg in self.messages}
+        forwarded = []
+        for msg_id in ids if isinstance(ids, list) else [ids]:
+            original = originals[msg_id]
+            forwarded.append(message(msg_id + 9000, original.message, media=original.media))
+        self.relay_messages += forwarded
+        return forwarded if isinstance(ids, list) else forwarded[0]
+
+    def _dest_iter_messages(self, chat, **kwargs):
+        relayed = isinstance(chat, str) and chat.startswith("relay")
+        return self._history(self.relay_messages if relayed else self.messages, chat, **kwargs)
 
     async def _no_dialogs(self, *args, **kwargs):
         for dialog in ():
@@ -98,8 +135,12 @@ class FakeAccounts:
             raise ValueError("Cannot find any entity corresponding to the source chat")
         return "dest-entity"
 
-    async def _iter_messages(
+    def _iter_messages(self, chat, **kwargs):
+        return self._history(self.messages, chat, **kwargs)
+
+    async def _history(
         self,
+        messages: list[Message],
         chat,
         *,
         offset_date: datetime | None = None,
@@ -122,7 +163,7 @@ class FakeAccounts:
         )
         yielded = 0
         oldest_first = bool(kwargs.get("reverse"))
-        for msg in sorted(self.messages, key=lambda m: m.id, reverse=not oldest_first):
+        for msg in sorted(messages, key=lambda m: m.id, reverse=not oldest_first):
             if limit is not None and yielded >= limit:
                 return
             if offset_date is not None and msg.date >= offset_date:

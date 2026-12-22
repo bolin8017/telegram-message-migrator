@@ -132,7 +132,9 @@ telegram-message-migrator/
 - Job records (`transfers`, `messages`) hold ids and job settings, never message content. A hosted user's rows carry `owner_user_id` (single-user rows: NULL) and every read of them is scoped to that owner; they are deleted by "delete my data" and when the user's last session row is gone (`delete_orphaned_transfers`). Stop a job with `await engine.stop()` before deleting its rows: a job that is merely cancelled still records the message it has in hand
 - No job survives a restart of the process. Startup marks unfinished jobs `interrupted` (`init_db`); the dashboard offers the caller's latest one, and Continue starts a new job with the stored settings, which skips what the records say was transferred. Nothing restarts by itself, and continuing is refused if the Telegram accounts logged in differ from the job's
 - Hosted job slots (`MAX_CONCURRENT_JOBS`): a job holds a slot while it works and gives it back for waits that can last hours (pause, auto-pause, daily cap), then queues again (`TransferEngine._take_slot` / `_give_slot`). A new long wait in the engine must do the same
-- Media in Copy mode: download to temp files, not memory; files over 2 GB (Telegram's non-Premium upload limit, `TransferEngine._UPLOAD_LIMIT`) are skipped
+- Message ids are shared between accounts only in channels and supergroups; private chats and basic groups number messages per account (`app/entities.py`). Never use an id read by one account with the other account's client outside a channel, and look chats up with `resolve_chat` / `resolve_peer`: a hosted session knows no chat after a restart
+- Files in Copy mode are sent by reference (`TransferEngine._files_for_destination`). Only when that is refused are they downloaded, to temp files, not memory, and uploaded; an upload over 2 GB (Telegram's non-Premium limit, `TransferEngine._UPLOAD_LIMIT`) is skipped
+- An album is one unit in the transfer loop (`_Plan.units`), sent in one request, but each of its messages takes its own rate-limiter token and counts towards the cap
 
 ## Rate Limiting Strategy
 

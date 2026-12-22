@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, HTTPException, Request
 from telethon.tl import types
 
+from ..entities import ChatNotFoundError, resolve_chat, resolve_peer
 from ..middleware import resolve_session_manager
 from ..models import ChatInfo, ChatListResponse, MessageInfo, MessageListResponse
 from ..telegram_client import AccountKey
@@ -101,6 +102,13 @@ def _msg_to_info(msg) -> MessageInfo:
     )
 
 
+async def _peer_or_404(client, chat_id: int):
+    try:
+        return await resolve_peer(client, chat_id)
+    except ChatNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Chat not found.") from e
+
+
 # ── Endpoints ─────────────────────────────────────────
 
 
@@ -158,6 +166,7 @@ async def list_messages(
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
 
+    chat = await _peer_or_404(client, chat_id)
     dt_from = _as_utc(date_from)
     dt_to = _as_utc(date_to)
 
@@ -170,7 +179,7 @@ async def list_messages(
 
     messages: list[MessageInfo] = []
 
-    async for msg in client.iter_messages(chat_id, **kwargs):
+    async for msg in client.iter_messages(chat, **kwargs):
         if msg.action:
             continue  # skip service messages
         if dt_to and msg.date and msg.date > dt_to:
@@ -207,20 +216,22 @@ async def chat_date_range(request: Request, account: AccountKey, chat_id: int, t
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
 
+    chat = await _peer_or_404(client, chat_id)
+
     # Total count (1 RPC, returns .total without fetching messages)
-    total_obj = await client.get_messages(chat_id, limit=0)
+    total_obj = await client.get_messages(chat, limit=0)
     total = total_obj.total if total_obj else 0
 
     # Latest message (1 RPC)
     latest = None
-    async for msg in client.iter_messages(chat_id, limit=1):
+    async for msg in client.iter_messages(chat, limit=1):
         latest = _local_day(msg.date, zone) if msg.date else None
 
     # Earliest message (1 RPC, with timeout protection for reverse=True bug)
     earliest = None
     try:
         async with asyncio.timeout(10.0):
-            async for msg in client.iter_messages(chat_id, limit=1, reverse=True):
+            async for msg in client.iter_messages(chat, limit=1, reverse=True):
                 earliest = _local_day(msg.date, zone) if msg.date else None
                 break
     except TimeoutError:
@@ -270,9 +281,10 @@ async def message_dates(
         start = datetime(year, month, 1, tzinfo=zone)
         end = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=zone)  # first instant of the next month
 
+        chat = await _peer_or_404(client, chat_id)
         dates_set: set[str] = set()
         # offset_date is an exclusive upper bound.
-        async for msg in client.iter_messages(chat_id, offset_date=end, limit=None):
+        async for msg in client.iter_messages(chat, offset_date=end, limit=None):
             if msg.date and msg.date < start:
                 break  # past the month boundary, stop
             if msg.date and msg.date < end and not msg.action:
@@ -293,9 +305,9 @@ async def chat_info(request: Request, account: AccountKey, chat_id: int):
     if not await sm.is_authorized(account):
         raise HTTPException(status_code=401, detail="Not logged in.")
     try:
-        entity = await client.get_entity(chat_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Chat not found.")
+        entity = await resolve_chat(client, chat_id)
+    except ChatNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Chat not found.") from e
     title = getattr(entity, "title", None)
     if isinstance(entity, types.User):
         title = f"{entity.first_name or ''} {entity.last_name or ''}".strip()

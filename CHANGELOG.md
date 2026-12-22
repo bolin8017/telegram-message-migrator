@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Forward mode could forward the wrong messages from a basic (small, old-style) group that both accounts are in. Message ids in basic groups count per account, and the source account's ids were used on the destination account's copy of the group. Such groups now go through the relay group, like private chats.
+- Transfers from Account B to Account A that need the relay group failed, because Account B used Account A's access to it. Each account now uses its own.
+- After a server restart, a hosted session no longer knew any chat by id: "Continue" on an interrupted transfer could fail or fall back to copying, and another relay group was created. Chats are now looked up in the account's chat list when needed.
+- A transfer from a chat that the account no longer has ends with "Chat not found in this account" instead of "Unexpected error".
+
 ## [0.4.0] - 2026-12-05
 
 A correctness, security and durability release. It follows a full review of the code (`docs/reviews/2026-12-05-comprehensive-review.md`). The findings of that review, and the security findings reported alongside it, are addressed here, with one exception: a lock file for Python dependencies and the open dependency updates (ops-5) follow in the next release.

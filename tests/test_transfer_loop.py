@@ -5,6 +5,7 @@ a failing test added here.
 """
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from telethon import errors
@@ -517,3 +518,52 @@ async def test_cancel_while_waiting_for_the_daily_window_ends_the_job_at_once(mo
 
     await _assert_ends_cancelled(engine, events)
     assert accounts.forwarded_ids == [1]
+
+
+# ── Which way a message can be forwarded ─────────────────────────────
+
+
+async def test_a_basic_group_is_forwarded_through_the_relay_group():
+    """Message ids in basic groups count per account: account A's ids mean other messages to account B."""
+    group = types.Chat(id=1000, title="old group", photo=None, participants_count=3, date=None, version=1)
+    accounts = FakeAccounts([message(7, "a")], source_entity=group)
+
+    run = await run_transfer(accounts.messages, accounts)
+
+    assert run.engine.progress.mode == "relay_forward"
+    accounts.source.forward_messages.assert_awaited_once_with("relay-as-a", 7, group)
+
+
+async def test_relay_from_account_b_uses_each_accounts_own_view_of_the_group():
+    """An access hash belongs to one account, so account B must send with its own."""
+    accounts = FakeAccounts([message(7, "a")], dest_sees_source=False)
+    accounts.session_manager.get_client = lambda key: accounts.source if key == "account_b" else accounts.dest
+
+    await run_transfer(accounts.messages, accounts, source_account="account_b")
+
+    assert accounts.source.forward_messages.await_args.args[0] == "relay-as-b"
+    assert accounts.dest.forward_messages.await_args.args[2] == "relay-as-a"
+
+
+async def test_chats_unknown_after_a_restart_are_looked_up_in_the_chat_list():
+    accounts = FakeAccounts([message(1, "a")])
+    channel = accounts.source_entity
+    looked_up = []
+
+    def chat_list(entity, chat_id):
+        async def iter_dialogs(*args, **kwargs):
+            looked_up.append(chat_id)
+            yield MagicMock(id=chat_id, entity=entity)
+
+        return iter_dialogs
+
+    accounts.source.get_entity = AsyncMock(side_effect=ValueError("Could not find the input entity"))
+    accounts.dest.get_entity = AsyncMock(side_effect=ValueError("Could not find the input entity"))
+    accounts.source.iter_dialogs = chat_list(channel, 1000)
+    accounts.dest.iter_dialogs = chat_list("source-as-b", 1000)
+
+    run = await run_transfer(accounts.messages, accounts)
+
+    assert run.engine.progress.mode == "forward"
+    accounts.dest.forward_messages.assert_awaited_once_with("dest-self", 1, "source-as-b")
+    assert looked_up == [1000, 1000]

@@ -19,8 +19,8 @@ def _setup_settings(monkeypatch):
 
 def test_engine_has_relay_state():
     engine = TransferEngine(session_manager=MagicMock(), persist_checkpoints=False)
-    assert engine._relay_a is None
-    assert engine._relay_b is None
+    assert engine._relay_source is None
+    assert engine._relay_dest is None
     assert engine._pending_relay_ids == []
     assert engine._source_entity_a is None
 

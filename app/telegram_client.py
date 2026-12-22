@@ -7,6 +7,9 @@ from typing import Literal
 
 from telethon import TelegramClient, errors
 from telethon.sessions import SQLiteSession
+from telethon.tl import types
+
+from .entities import resolve_chat
 
 _CONNECT_TIMEOUT = 10.0  # seconds
 _log = logging.getLogger(__name__)
@@ -215,8 +218,9 @@ class SessionManager:
                 # Verify existing group is accessible
                 if self._relay_group_id:
                     try:
-                        self._relay_entity_a = await source.get_entity(self._relay_group_id)
-                        self._relay_entity_b = await dest.get_entity(self._relay_group_id)
+                        peer = types.PeerChannel(self._relay_group_id)
+                        self._relay_entity_a = await resolve_chat(source, peer)
+                        self._relay_entity_b = await resolve_chat(dest, peer)
                         return self._relay_entity_a, self._relay_entity_b
                     except (ValueError, errors.RPCError):
                         _log.info("Relay group %s is no longer reachable; creating a new one", self._relay_group_id)
@@ -244,7 +248,8 @@ class SessionManager:
                 # exists and the next attempt must find it, not make another.
                 await save_relay_group(db, key, group_id)
 
-                entity_a = await source.get_entity(group_id)
+                peer = types.PeerChannel(group_id)
+                entity_a = await resolve_chat(source, peer)
                 invite = await source.__call__(ExportChatInviteRequest(entity_a))
 
                 invite_hash = invite.link.split("/")[-1]
@@ -260,7 +265,7 @@ class SessionManager:
                     await dest.__call__(ImportChatInviteRequest(invite_hash))
 
                 self._relay_entity_a = entity_a
-                self._relay_entity_b = await dest.get_entity(group_id)
+                self._relay_entity_b = await resolve_chat(dest, peer)
                 return self._relay_entity_a, self._relay_entity_b
             finally:
                 await db.close()

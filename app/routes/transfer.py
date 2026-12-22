@@ -24,6 +24,7 @@ from ..database import (
     get_transfer_count,
     get_transfer_history,
 )
+from ..entities import ChatNotFoundError, resolve_peer
 from ..middleware import get_user_context, resolve_session_manager
 from ..models import TransferJobCreate
 from ..rate_limiter import average_seconds_per_message
@@ -313,8 +314,9 @@ async def estimate_count(
 
     client = sm.get_client(source_account)
     try:
-        total_obj = await client.get_messages(source_chat_id, limit=0)
-    except ValueError:
+        chat = await resolve_peer(client, source_chat_id)
+        total_obj = await client.get_messages(chat, limit=0)
+    except ChatNotFoundError:
         return {"count": 0, "error": "Invalid chat ID"}
     except (TimeoutError, OSError, tg_errors.RPCError) as e:
         logger.warning("Failed to get messages for chat %d: %s", source_chat_id, e)
@@ -332,7 +334,7 @@ async def estimate_count(
     count = scanned = 0
     reached_start = False
     try:
-        async for msg in client.iter_messages(source_chat_id, **read_kwargs):
+        async for msg in client.iter_messages(chat, **read_kwargs):
             scanned += 1
             if dt_from and msg.date and msg.date < dt_from:
                 reached_start = True

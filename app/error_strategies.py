@@ -8,6 +8,8 @@ from enum import StrEnum
 
 from telethon import errors as tg
 
+from .entities import ChatNotFoundError
+
 
 class Strategy(StrEnum):
     retry = "retry"  # exponential backoff, up to max attempts
@@ -34,6 +36,7 @@ _ERROR_MAP: list[tuple[type, Strategy, str]] = [
     (tg.AuthKeyUnregisteredError, Strategy.fail, "Auth key expired — re-login required"),
     (tg.UserDeactivatedBanError, Strategy.fail, "Account deactivated or banned"),
     (tg.UserDeactivatedError, Strategy.fail, "Account deactivated"),
+    (ChatNotFoundError, Strategy.fail, "Chat not found in this account"),
     # ── Skip: cannot transfer this message ──
     (FileTooLargeError, Strategy.skip, "File too large to upload"),
     (tg.MessageIdInvalidError, Strategy.skip, "Message ID invalid or deleted"),
